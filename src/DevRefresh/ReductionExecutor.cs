@@ -1,6 +1,5 @@
 using System.Data;
 using System.Diagnostics;
-using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 
 namespace DevRefresh;
@@ -17,8 +16,8 @@ public sealed class ReductionExecutor(RestoreSql sql, ILogger<ReductionExecutor>
     private static string Scope(AnalyzedTable source,AnalyzedTable target,string s,string p)=>string.Concat(target.Fields.Where(f=>f.Purpose.Contains("UseDataSeparation",StringComparison.Ordinal))
         .Where(f=>source.Columns.Any(c=>c.Name.Equals(f.Column,StringComparison.OrdinalIgnoreCase))).Select(f=>$" AND {s}.{Q(f.Column)}={p}.{Q(f.Column)}"));
     private static string Id(AnalyzedTable t)=>t.Fields.FirstOrDefault(f=>f.Name=="Ссылка" && f.Column=="_IDRRef")?.Column??"_IDRRef";
-    private static bool Master(AnalyzedTable t)=>t.Role=="Main" && t.Kind is "Документ" or "Справочник" && t.Columns.Any(c=>c.Name=="_IDRRef");
-    private static bool IsRegister(AnalyzedTable table) => table.Kind.StartsWith("Регистр", StringComparison.Ordinal);
+    internal static bool Master(AnalyzedTable t)=>t.Role=="Main" && t.Kind is "Документ" or "Справочник" && t.Columns.Any(c=>c.Name=="_IDRRef");
+    internal static bool IsRegister(AnalyzedTable table) => table.Kind.StartsWith("Регистр", StringComparison.Ordinal);
     private static string PeriodLiteral(DateTime cutoff) =>
         RestoreSql.L(cutoff.ToString("yyyy-MM-ddTHH:mm:ss.fffffff",System.Globalization.CultureInfo.InvariantCulture));
 
@@ -321,26 +320,14 @@ public sealed class ReductionExecutor(RestoreSql sql, ILogger<ReductionExecutor>
             var masters=all.Where(t=>Master(t)&&sets.ContainsKey(t.Key)).ToArray();
             progress("Подготовка связанных строк документов и справочников");
             // Only include physical child tables. Catalog items follow their own selection.
-            foreach(var source in all.Where(t=>(t.Role is "Part" or "Changes" or "Journal") && !IsRegister(t) && (t.Rows>0 || sets.ContainsKey(t.Key))))
-            foreach(var column in source.Columns.Where(c=>c.SqlType=="binary"&&c.Length==16&&c.Name.EndsWith("RRef",StringComparison.OrdinalIgnoreCase)))
+            foreach(var (source,column,target,typeColumn) in ReductionSchema.MasterLinks(
+                all.Where(t=>t.Rows>0 || sets.ContainsKey(t.Key)),masters))
             {
-                if(column.Name=="_IDRRef" && source.Role=="Part")continue;
-                var field=source.Fields.FirstOrDefault(f=>f.Column.Equals(column.Name,StringComparison.OrdinalIgnoreCase));
-                var linked=source.Role=="Part"&&field?.Name=="Ссылка"
-                    || source.Role=="Changes"&&column.Name=="_IDRRef" || source.Role=="Journal"&&column.Name=="_DocumentRRef";
-                if(!linked)continue;
-                var match=field is null?Match.Empty:Regex.Match(field.LogicalType,@"^entity\((\d+)\)$");
-                var type=match.Success?int.Parse(match.Groups[1].Value):0;
-                var candidate=column.Name.EndsWith("RRRef",StringComparison.OrdinalIgnoreCase)?column.Name[..^5]+"RTRef":column.Name[..^4]+"TRef";
-                var typeColumn=source.Columns.Any(c=>c.Name.Equals(candidate,StringComparison.OrdinalIgnoreCase))?candidate:null;
-                foreach(var target in masters.Where(t=>type==0 || t.TypeCode==type))
-                {
-                    var removed=sets[target.Key];
-                    var join=$"s.{Q(column.Name)}=p.{Q(Id(target))}"
-                        +(typeColumn is null?"":$" AND s.{Q(typeColumn)}=CONVERT(binary(4),{target.TypeCode})")
-                        +Scope(source,target,"s","p");
-                    await Add(source,$"JOIN {Table(target)} p ON {join} JOIN {removed.Name} removed ON {KeyJoin(target,"p","removed")}","1=1");
-                }
+                var removed=sets[target.Key];
+                var join=$"s.{Q(column)}=p.{Q(Id(target))}"
+                    +(typeColumn is null?"":$" AND s.{Q(typeColumn)}=CONVERT(binary(4),{target.TypeCode})")
+                    +Scope(source,target,"s","p");
+                await Add(source,$"JOIN {Table(target)} p ON {join} JOIN {removed.Name} removed ON {KeyJoin(target,"p","removed")}","1=1");
             }
             // Registry auxiliaries are tracked by metadata, never by guessed numeric table suffixes.
             var auxiliaryDeletes = new List<FilteredDelete>();

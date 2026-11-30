@@ -724,14 +724,16 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
         }
     }
 
-    private void ValidateProfile(WorkflowJob job,AnalysisData analysis)
+    internal void ValidateProfile(WorkflowJob job,AnalysisData analysis)
     {
         if(!job.Request.Shrink)return;
         var profile=job.Request.Profile??throw new InputException("Не найден профиль сокращения.");
         var original=ReadAnalysis(profile.AnalysisId);
-        if(original.Configuration!=analysis.Configuration || original.ConfigurationVersion!=analysis.ConfigurationVersion || original.SchemaSignature!=analysis.SchemaSignature)
-            throw new InputException("Структура бэкапа изменилась. Обновите профиль сокращения. "+
+        var allowed=profile.Rules.Select(r=>r.Key).ToHashSet(StringComparer.Ordinal);
+        WorkflowRules.ValidateSelection(original,job.Request.Rules,allowed);
+        if(ReductionSchema.Difference(original,analysis,job.Request.Rules) is {} difference)
+            throw new InputException(difference+" Обновите профиль сокращения. "+
                 (job.Kind=="refresh"&&job.Request.SourceDatabase is null?"База уже восстановлена; сокращение не выполнено.":"База разработчика не изменена."));
-        WorkflowRules.ValidateSelection(analysis,job.Request.Rules,profile.Rules.Select(r=>r.Key).ToHashSet(StringComparer.Ordinal));
+        WorkflowRules.ValidateSelection(analysis,job.Request.Rules,allowed);
     }
 }
