@@ -93,14 +93,45 @@ internal static class OneCCom
         [PreserveSig] int CreateInstance(IntPtr outer,ref Guid iid,out IntPtr instance);
         [PreserveSig] int LockServer([MarshalAs(UnmanagedType.Bool)] bool value);
     }
+    internal static Guid ReadConnectorClass(string path)
+    {
+        LoadTypeLibEx(path,2,out var library); // REGKIND_NONE: never register the selected platform.
+        try{return FindConnectorClass(library);}
+        finally{Marshal.FinalReleaseComObject(library);}
+    }
+    private static Guid FindConnectorClass(System.Runtime.InteropServices.ComTypes.ITypeLib library)
+    {
+        Guid? found=null;
+        for(var index=0;index<library.GetTypeInfoCount();index++)
+        {
+            library.GetTypeInfoType(index,out var kind);
+            if(kind!=System.Runtime.InteropServices.ComTypes.TYPEKIND.TKIND_COCLASS)continue;
+            library.GetDocumentation(index,out var name,out _,out _,out _);
+            if(!string.Equals(name,"COMConnector",StringComparison.OrdinalIgnoreCase))continue;
+            if(found is not null)throw new InputException("В библиотеке типов comcntr.dll найдено несколько классов COMConnector.");
+            library.GetTypeInfo(index,out var type);
+            try
+            {
+                type.GetTypeAttr(out var pointer);
+                try{found=Marshal.PtrToStructure<System.Runtime.InteropServices.ComTypes.TYPEATTR>(pointer).guid;}
+                finally{type.ReleaseTypeAttr(pointer);}
+            }
+            finally{Marshal.FinalReleaseComObject(type);}
+        }
+        return found is {} clsid && clsid!=Guid.Empty ? clsid
+            : throw new InputException("В библиотеке типов comcntr.dll не найден класс COMConnector. Проверьте комплектность выбранной платформы 1С.");
+    }
     public static object Create(string bin)
     {
-        var module=LoadLibraryEx(Path.Combine(bin,"comcntr.dll"),IntPtr.Zero,8);
+        var path=Path.Combine(bin,"comcntr.dll");
+        // CLSIDs differ between 8.3 and 8.5. The selected DLL is the source of truth,
+        // independent of directory names, installed versions and registry contents.
+        var clsid=ReadConnectorClass(path);
+        var module=LoadLibraryEx(path,IntPtr.Zero,8);
         if(module==IntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         var export=GetProcAddress(module,"DllGetClassObject");
         if(export==IntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         var getter=(GetFactory)Marshal.GetDelegateForFunctionPointer(export,typeof(GetFactory));
-        var clsid=new Guid("181E893D-73A4-4722-B61D-D604B3D67D47");
         var iid=new Guid("00000001-0000-0000-C000-000000000046");
         IntPtr factoryPtr;
         Marshal.ThrowExceptionForHR(getter(ref clsid,ref iid,out factoryPtr));
@@ -111,11 +142,18 @@ internal static class OneCCom
             var dispatch=new Guid("00020400-0000-0000-C000-000000000046");
             IntPtr value;Marshal.ThrowExceptionForHR(factory.CreateInstance(IntPtr.Zero,ref dispatch,out value));
             try{
-                System.Runtime.InteropServices.ComTypes.ITypeLib lib;LoadTypeLibEx(Path.Combine(bin,"comcntr.dll"),2,out lib);
-                System.Runtime.InteropServices.ComTypes.ITypeInfo coclass;lib.GetTypeInfoOfGuid(ref clsid,out coclass);
-                int href;coclass.GetRefTypeOfImplType(0,out href);System.Runtime.InteropServices.ComTypes.ITypeInfo info;coclass.GetRefTypeInfo(href,out info);
-                Marshal.FinalReleaseComObject(coclass);Marshal.FinalReleaseComObject(lib);
-                return new Dispatch(Marshal.GetObjectForIUnknown(value),info);
+                System.Runtime.InteropServices.ComTypes.ITypeLib lib;LoadTypeLibEx(path,2,out lib);
+                try
+                {
+                    System.Runtime.InteropServices.ComTypes.ITypeInfo coclass;lib.GetTypeInfoOfGuid(ref clsid,out coclass);
+                    try
+                    {
+                        int href;coclass.GetRefTypeOfImplType(0,out href);System.Runtime.InteropServices.ComTypes.ITypeInfo info;coclass.GetRefTypeInfo(href,out info);
+                        return new Dispatch(Marshal.GetObjectForIUnknown(value),info);
+                    }
+                    finally{Marshal.FinalReleaseComObject(coclass);}
+                }
+                finally{Marshal.FinalReleaseComObject(lib);}
             }finally{Marshal.Release(value);}
         }
         finally{Marshal.FinalReleaseComObject(factory);}
