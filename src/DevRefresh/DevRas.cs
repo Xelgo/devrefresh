@@ -7,7 +7,7 @@ namespace DevRefresh;
 
 public sealed record DevRasSettings(string Host,int Port,string Username,string ProtectedPassword,Guid Cluster,
     string PlatformDirectory,string Pool,string SqlServer);
-public sealed record DevRasInput(string Host,int Port,string Username,string? Password,Guid? Cluster,
+public sealed record DevRasInput(string Host,int Port,string? Username,string? Password,Guid? Cluster,
     string? PlatformDirectory,string? Pool);
 public sealed record DevRasCluster(Guid Id,string Host,int Port,string Name)
 {
@@ -33,27 +33,32 @@ public sealed class DevRas(SettingsService settingsService,IDataProtectionProvid
 
     public DevRasSettings Prepare(SqlSettings sql,DevRasInput input,bool requireCluster)
     {
-        var host=input.Host?.Trim()??"";
-        if(Uri.CheckHostName(host.Trim('[',']'))==UriHostNameType.Unknown || host.Any(char.IsWhiteSpace) || input.Port is <1 or >65535)
+        var host=input.Host?.Trim().Trim('[',']')??"";
+        if(Uri.CheckHostName(host)==UriHostNameType.Unknown || host.Any(char.IsWhiteSpace) || input.Port is <1 or >65535)
             throw new InputException("Укажите адрес и порт RAS.");
         var user=input.Username?.Trim()??"";
-        if(user.Length is 0 or >256 || user.Any(char.IsControl))throw new InputException("Укажите логин администратора кластера.");
+        if(user.Length>256 || user.Any(char.IsControl))throw new InputException("Недопустимый логин администратора кластера.");
         var pool=(input.Pool??"dev").Trim().TrimEnd('_').ToLowerInvariant();
         if(pool.Length is 0 or >32 || !Rules.IsNameKey(pool))throw new InputException("Пул должен содержать латинские буквы, цифры и одиночные подчёркивания.");
         var directory=input.PlatformDirectory?.Trim()??"";
         if(directory.Length>0 && (!Path.IsPathFullyQualified(directory) || directory.Any(char.IsControl)))
             throw new InputException("Укажите абсолютный путь к папке bin платформы 1С.");
-        var password=input.Password??"";
-        if(password.Length>1024 || password.Any(char.IsControl))throw new InputException("Недопустимый пароль администратора кластера.");
-        var previous=sql.Ras;
-        var saved=password.Length>0 ? Protector.Protect(password) :
-            previous is not null && previous.Host.Equals(host,StringComparison.OrdinalIgnoreCase) &&
-            previous.Port==input.Port && previous.Username==user &&
-            (input.Cluster is null || input.Cluster==previous.Cluster) ? previous.ProtectedPassword : "";
-        if(saved.Length==0)throw new InputException("Введите пароль администратора кластера.");
         var cluster=input.Cluster??Guid.Empty;
         if(requireCluster && cluster==Guid.Empty)throw new InputException("Выберите кластер 1С.");
-        return new(host.Trim('[',']'),input.Port,user,saved,cluster,directory,pool,sql.Server);
+        if(input.Password is { } password && (password.Length>1024 || password.Any(char.IsControl)))
+            throw new InputException("Недопустимый пароль администратора кластера.");
+        if(user.Length==0 && input.Password is {Length:>0})
+            throw new InputException("Укажите логин для подключения с паролем.");
+
+        var previous=sql.Ras;
+        var saved="";
+        if(input.Password is {Length:>0} newPassword)
+            saved=Protector.Protect(newPassword);
+        else if(input.Password is null && user.Length>0 && previous is not null &&
+            previous.Host.Equals(host,StringComparison.OrdinalIgnoreCase) && previous.Port==input.Port &&
+            previous.Username==user && previous.Cluster==cluster)
+            saved=previous.ProtectedPassword;
+        return new(host,input.Port,user,saved,cluster,directory,pool,sql.Server);
     }
 
     public static DevRasSettings Require(SqlSettings sql)
@@ -112,15 +117,15 @@ public sealed class DevRas(SettingsService settingsService,IDataProtectionProvid
         var exe=Path.Combine(directory,"rac.exe");
         if(!File.Exists(exe))throw new InputException("[ras_not_configured] В папке платформы не найден rac.exe.");
         string password;
-        try { password=authenticate ? Protector.Unprotect(ras.ProtectedPassword) : ""; }
+        try { password=authenticate && ras.Username.Length>0 && ras.ProtectedPassword.Length>0 ? Protector.Unprotect(ras.ProtectedPassword) : ""; }
         catch(CryptographicException){throw new InputException("Введите пароль RAS заново. Сохранённое значение недоступно.");}
         var start=new ProcessStartInfo(exe){WorkingDirectory=directory};
         foreach(var argument in command)start.ArgumentList.Add(argument);
         if(authenticate)
         {
             start.ArgumentList.Add($"--cluster={ras.Cluster}");
-            start.ArgumentList.Add($"--cluster-user={ras.Username}");
-            start.ArgumentList.Add($"--cluster-pwd={password}");
+            if(ras.Username.Length>0)start.ArgumentList.Add($"--cluster-user={ras.Username}");
+            if(password.Length>0)start.ArgumentList.Add($"--cluster-pwd={password}");
         }
         var host=ras.Host.Contains(':')?$"[{ras.Host}]":ras.Host;
         start.ArgumentList.Add($"{host}:{ras.Port}");

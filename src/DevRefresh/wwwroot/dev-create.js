@@ -7,9 +7,11 @@ function rasSettingsMarkup(value) {
     + '<div class="card-body"><form id="ras-form"><div class="form-grid">'
     + '<div class="field"><label for="ras-host">Адрес сервера RAS</label><input id="ras-host" name="host" required value="' + esc(value.host) + '"></div>'
     + '<div class="field"><label for="ras-port">Порт</label><input id="ras-port" name="port" type="number" min="1" max="65535" required value="' + esc(value.port) + '"></div>'
-    + '<div class="field"><label for="ras-user">Логин администратора кластера</label><input id="ras-user" name="username" required autocomplete="off" value="' + esc(value.username) + '"></div>'
+    + '<div class="field"><label for="ras-user">Логин администратора кластера</label><input id="ras-user" name="username" autocomplete="off" value="' + esc(value.username) + '"></div>'
     + '<div class="field"><label for="ras-password">Пароль администратора кластера</label><input id="ras-password" name="password" type="password" autocomplete="new-password" '
-    + (value.passwordConfigured ? 'placeholder="Пароль сохранён"' : 'required') + '></div>'
+    + (value.passwordConfigured ? 'placeholder="Пароль сохранён"' : '') + '>'
+    + '<small>Оставьте поля пустыми, если в кластере нет администратора.</small>'
+    + '<label data-ras-clear-password' + (value.passwordConfigured ? '' : ' hidden') + '><input name="clearPassword" type="checkbox"> Удалить сохранённый пароль</label></div>'
     + '<div class="field"><label for="ras-cluster">Кластер 1С</label><select id="ras-cluster" name="cluster" required><option value="">Проверьте подключение</option>'
     + (cluster ? '<option selected value="' + esc(cluster) + '">' + esc(cluster) + '</option>' : '') + '</select></div>'
     + '<div class="field"><label for="ras-pool">Пул баз</label><input id="ras-pool" name="pool" maxlength="33" value="' + esc(value.pool) + '" required></div>'
@@ -23,8 +25,9 @@ function rasSettingsMarkup(value) {
 }
 
 function rasInput(form) {
-  const input = Object.fromEntries(new FormData(form));
-  return { ...input, port: Number(input.port), cluster: input.cluster || null };
+  const { clearPassword, ...input } = Object.fromEntries(new FormData(form));
+  return { ...input, port: Number(input.port), cluster: input.cluster || null,
+    password: clearPassword ? "" : input.password || null };
 }
 
 async function openDevCreate() {
@@ -185,6 +188,9 @@ document.addEventListener("change", event => {
   if (field.form?.id === "ras-form" && ["host","port"].includes(field.name)) {
     field.form.elements.cluster.replaceChildren(new Option("Проверьте подключение", ""));
   }
+  if (field.form?.id === "ras-form" && field.name === "clearPassword") {
+    field.form.elements.password.disabled = field.checked;
+  }
 });
 
 document.addEventListener("submit", event => {
@@ -193,8 +199,10 @@ document.addEventListener("submit", event => {
     const saved = await api("/api/admin/dev-ras", {method:"PUT",body:JSON.stringify(rasInput(form))});
     state.settings.devRas = saved;
     form.elements.password.value = "";
-    form.elements.password.required = false;
-    form.elements.password.placeholder = "Пароль сохранён";
+    form.elements.password.disabled = false;
+    form.elements.password.placeholder = saved.passwordConfigured ? "Пароль сохранён" : "";
+    form.elements.clearPassword.checked = false;
+    form.querySelector("[data-ras-clear-password]").hidden = !saved.passwordConfigured;
     result(form,"Настройки RAS сохранены.");
   });
   if (form.id === "dev-owner-form") return busy(form, async () => {
