@@ -9,6 +9,7 @@ public sealed record McpConfiguration(bool Enabled, Uri Issuer, string[] Allowed
 {
     public const string ReadScope = "devrefresh.read";
     public const string RestoreScope = "devrefresh.restore";
+    public const string CreateScope = "devrefresh.create";
     public string Resource => new Uri(Issuer, "mcp").AbsoluteUri;
     public string Metadata => new Uri(Issuer, ".well-known/oauth-protected-resource/mcp").AbsoluteUri;
 

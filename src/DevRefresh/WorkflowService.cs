@@ -6,7 +6,7 @@ using Microsoft.Data.SqlClient;
 namespace DevRefresh;
 
 public sealed partial class WorkflowService(Store store,RestoreSql sql,StructureAnalyzer analyzer,ReductionExecutor executor,IbcmdRestore ibcmd,RestorePipelineExecutor pipelineExecutor,
-    IWebHostEnvironment environment,IConfiguration configuration,ILogger<WorkflowService> logger):BackgroundService
+    IWebHostEnvironment environment,IConfiguration configuration,ILogger<WorkflowService> logger,DevCreationWorker creation):BackgroundService
 {
     private readonly Channel<bool> queueSignal=Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
         {SingleReader=true,FullMode=BoundedChannelFullMode.DropWrite});
@@ -71,6 +71,7 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
         var maxParallelJobs = Math.Max(1,configuration.GetValue("Workflows:MaxParallelJobs",2));
         var running = new Dictionary<string,Task>(StringComparer.OrdinalIgnoreCase);
         Task? maintenance = null;
+        await creation.Recover();
         store.InterruptRunningJobs();
         await CleanupCompleted(stoppingToken);
         using var backgroundStop=CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -127,7 +128,12 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
         var id = job.Id;
         try
         {
-            if(job.Kind=="refresh" && job.Target is not null && Rules.ParseDatabase(job.Target) is {IsTestContour:true}
+            if(job.Kind==DevCreationPlan.Kind)
+            {
+                await creation.Run(job,timing,token);
+                return;
+            }
+            if(job.Kind=="refresh" && job.Target is not null && Rules.ParseDatabase(job.Target,job.Request.Settings) is {IsTestContour:true}
                 && !store.CanRefreshTestContour(job.Actor,configuration))
                 throw new InputException("Доступ к обновлению тестового контура отозван. Задание не выполнено.");
             var result=await Run(job,timing,token);
@@ -398,7 +404,7 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
     private async Task<RunResult> RestoreDeveloperDatabase(WorkflowJob job,string backupPath,SqlSettings settings,
         ShrinkBackup? ready,WorkflowRunTiming timing,Action<string> progress,CancellationToken token)
     {
-        if(job.Kind!="refresh" || job.Target is not { } target || Rules.ParseDatabase(target)?.SourceKey!=job.SourceKey)
+        if(job.Kind!="refresh" || job.Target is not { } target || Rules.ParseDatabase(target,settings)?.SourceKey!=job.SourceKey)
             throw new InputException("Некорректная база назначения.");
         pipelineExecutor.Validate(settings,job.Request.Pipeline);
         progress("Проверка базы назначения и соединений");
@@ -464,7 +470,7 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
         RestoreSql.Execute(owner,$"ALTER DATABASE {RestoreSql.Q(database)} SET MULTI_USER"+
             (disconnect?" WITH ROLLBACK IMMEDIATE":" WITH NO_WAIT"),token);
 
-    private static async Task CheckDeveloperCopy(SqlConnection connection,string database,SqlSettings settings,
+    internal static async Task CheckDeveloperCopy(SqlConnection connection,string database,SqlSettings settings,
         Action<string> progress,CancellationToken token)
     {
         progress("Контрольная точка перед открытием базы");
@@ -618,8 +624,8 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
     private async Task<RunResult> RunCopy(WorkflowJob job,string source,WorkflowRunTiming timing,
         Action<string> progress,CancellationToken token)
     {
-        if(job.Kind!="refresh" || job.Target is not { } target || Rules.ParseDatabase(target)?.SourceKey!=job.SourceKey ||
-            !WorkflowRules.IsCopySource(source,target,job.SourceKey) || !Guid.TryParseExact(job.Id,"N",out _))
+        if(job.Kind!="refresh" || job.Target is not { } target || Rules.ParseDatabase(target,job.Request.Settings)?.SourceKey!=job.SourceKey ||
+            !WorkflowRules.IsCopySource(source,target,job.SourceKey,job.Request.Settings) || !Guid.TryParseExact(job.Id,"N",out _))
             throw new InputException("Выберите другую Dev-базу того же типа.");
 
         var current=store.GetSettings() ?? throw new InputException("Не настроено подключение.");

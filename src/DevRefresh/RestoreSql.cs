@@ -63,7 +63,7 @@ public sealed class RestoreSql(SettingsService settings)
         SqlConnection? connection=null,bool disconnect=false,Action<string>? progress=null,
         Action<DateTime>? backupFinished=null,Action? replacing=null)
     {
-        if(replace ? Rules.ParseDatabase(database) is null : database!="DevRefreshStage_"+id)
+        if(replace ? Rules.ParseDatabase(database,value) is null : database!="DevRefreshStage_"+id)
             throw new InputException("Имя базы не допускает восстановление.");
         await using var ownedConnection=connection is null?await Open(value,token:token):null;
         var cn=connection??ownedConnection!;
@@ -96,7 +96,7 @@ public sealed class RestoreSql(SettingsService settings)
         var restore=$"RESTORE DATABASE {Q(database)} FROM DISK={L(backup)} WITH {string.Join(",",moves)},RECOVERY,RESTRICTED_USER{(replace?",REPLACE":"")}{checksum}";
         if(replace)restore=$"ALTER DATABASE {Q(database)} SET SINGLE_USER"+(disconnect?" WITH ROLLBACK IMMEDIATE":" WITH NO_WAIT")+"; "+restore;
         progress?.Invoke(replace ? "Восстановление бэкапа непосредственно в целевую базу" : "Восстановление временной базы для анализа");
-        if (replace) replacing?.Invoke();
+        replacing?.Invoke();
         await Execute(cn,restore,token);
         if (replace)
         {

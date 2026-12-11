@@ -45,7 +45,7 @@ public static class McpOAuth
                 options.SetRevocationEndpointUris("/oauth/revoke");
                 options.SetJsonWebKeySetEndpointUris("/oauth/keys");
                 options.AllowAuthorizationCodeFlow().AllowRefreshTokenFlow().RequireProofKeyForCodeExchange();
-                options.RegisterScopes(McpConfiguration.ReadScope, McpConfiguration.RestoreScope);
+                options.RegisterScopes(McpConfiguration.ReadScope, McpConfiguration.RestoreScope, McpConfiguration.CreateScope);
                 options.RegisterResources(settings.Resource);
                 options.SetAuthorizationCodeLifetime(TimeSpan.FromMinutes(2));
                 options.SetAccessTokenLifetime(TimeSpan.FromMinutes(10));
@@ -117,7 +117,7 @@ public sealed class McpAuthorizationResult(McpConfiguration configuration) : IAu
         if (context.Request.Path.StartsWithSegments("/mcp") && !result.Succeeded)
         {
             context.Response.StatusCode = result.Challenged ? 401 : 403;
-            context.Response.Headers.WWWAuthenticate = $"Bearer resource_metadata=\"{configuration.Metadata}\", scope=\"{McpConfiguration.ReadScope} {McpConfiguration.RestoreScope}\"";
+            context.Response.Headers.WWWAuthenticate = $"Bearer resource_metadata=\"{configuration.Metadata}\", scope=\"{McpConfiguration.ReadScope} {McpConfiguration.RestoreScope} {McpConfiguration.CreateScope}\"";
             await context.Response.WriteAsJsonAsync(new { error = result.Challenged ? "Требуется OAuth-вход." : "Недостаточно прав MCP." });
             return;
         }

@@ -116,7 +116,7 @@ function databasePage() {
   const readyCount = rows.filter(row => row.backup).length;
   const configured = data?.configured;
   document.querySelector("#content").innerHTML = `
-    ${heading("Рабочее пространство", state.session.user.isAdmin ? "Базы разработки" : "Мои базы", "Доступные базы и резервные копии для вашего окружения.", '<button class="button" data-action="refresh">↻ &nbsp; Обновить</button>')}
+    ${heading("Рабочее пространство", state.session.user.isAdmin ? "Базы разработки" : "Мои базы", "Доступные базы и резервные копии для вашего окружения.", '<div class="form-actions"><button class="button" data-action="refresh">↻ &nbsp; Обновить</button><button class="button primary" data-dev-create>Создать новую дев базу</button></div>')}
     <div class="stats">
       <div class="stat"><div class="stat-label">Доступные базы</div><div class="stat-value">${data ? rows.length : "—"}</div><div class="stat-note">${state.session.user.isAdmin ? "На настроенном Dev SQL Server" : "По вашей доменной учётной записи"}</div></div>
       <div class="stat"><div class="stat-label">Найдены резервные файлы</div><div class="stat-value">${data ? readyCount : "—"}</div><div class="stat-note">Для доступных типов баз</div></div>
@@ -213,6 +213,7 @@ function settingsPage() {
         <div class="form-actions"><button type="button" class="button" data-action="test-connection">Проверить подключение</button><button type="submit" class="button primary">Сохранить настройки</button></div>
         <div class="form-result" role="status"></div>
       </form></div></section>
+      ${rasSettingsMarkup(settings.devRas)}
       <section class="card"><div class="card-header"><div><h2>Журналы DevRefresh</h2></div></div>
       <div class="card-body"><form id="log-retention-form">
         <div class="field"><label for="log-retention-days">Срок хранения файлов журнала, дней</label>

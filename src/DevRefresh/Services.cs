@@ -86,7 +86,7 @@ public sealed class SettingsService(Store store, IDataProtectionProvider protect
         return new(input.Server.Trim(), input.Authentication, input.Authentication == "sql" ? input.Username.Trim() : "",
             password, input.BackupDirectory.Trim(), input.SqlBackupDirectory.Trim(), input.TrustServerCertificate,
             input.RunDbccCheckDb ?? previous?.RunDbccCheckDb ?? true, shrinkPath, sqlShrinkPath, copyPath, sqlCopyPath,
-            dt,OneCConfiguration.Prepare(oneC,previous?.OneC));
+            dt,OneCConfiguration.Prepare(oneC,previous?.OneC),previous?.Ras,previous?.PreviousDevPools);
     }
 
     public string ConnectionString(SqlSettings value)

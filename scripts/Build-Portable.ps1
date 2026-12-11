@@ -13,7 +13,7 @@ $taskPackageName = "DevRefresh-$taskVersion-install-win-x64-$taskStamp"
 $taskPackage = Join-Path $taskOutputRoot $taskPackageName
 if (Test-Path -LiteralPath $taskPackage) { throw 'Package directory already exists. Wait one second or choose another output directory.' }
 New-Item -ItemType Directory -Path $taskPackage | Out-Null
-& $taskSdk publish $taskProject -c Portable -r win-x64 --self-contained true '-p:PublishSingleFile=true' '-p:IncludeNativeLibrariesForSelfExtract=true' '-p:EnableCompressionInSingleFile=true' '-p:DebugType=None' '-p:DebugSymbols=false' '-p:Optimize=true' '-p:IsTransformWebConfigDisabled=true' -o (Join-Path $taskPackage 'app') --nologo
+& $taskSdk publish $taskProject -c Portable -r win-x64 --self-contained true '-p:RuntimeFrameworkVersion=10.0.16' '-p:PublishSingleFile=true' '-p:IncludeNativeLibrariesForSelfExtract=true' '-p:EnableCompressionInSingleFile=true' '-p:DebugType=None' '-p:DebugSymbols=false' '-p:Optimize=true' '-p:IsTransformWebConfigDisabled=true' -o (Join-Path $taskPackage 'app') --nologo
 if ($LASTEXITCODE -ne 0) { throw "Publish failed with exit code $LASTEXITCODE" }
 $taskTemplate = Join-Path $taskSourceRoot 'deploy\portable'
 Get-ChildItem -LiteralPath $taskTemplate -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $taskPackage -Recurse }
@@ -35,7 +35,7 @@ Get-ChildItem -LiteralPath $taskPackage -Recurse -File | Where-Object { $_.FullN
     $taskFiles[$taskRelative] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
 }
 $taskBuild = [ordered]@{
-    product='DevRefresh'; version=[string]$taskVersion; schemaVersion=14; packageKind='install'; runtime='win-x64'; selfContained=$true
+    product='DevRefresh'; version=[string]$taskVersion; schemaVersion=15; packageKind='install'; runtime='win-x64'; selfContained=$true
     builtAtUtc=[DateTime]::UtcNow.ToString('O'); executableSha256=$taskFiles['app/DevRefresh.exe']; files=$taskFiles
 }
 $taskBuild | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $taskPackage 'BUILD-INFO.json') -Encoding UTF8

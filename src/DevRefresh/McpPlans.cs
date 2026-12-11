@@ -38,7 +38,7 @@ public sealed class McpPlans(Store store, ISqlGateway gateway, IRefreshInspector
 
     public async Task<object> Prepare(string database, string mode, string? sourceDatabase, AppUser user, string subject, string owner, CancellationToken token)
     {
-        var parsed = WorkflowEndpoints.Authorize(database, user, configuration);
+        var parsed = WorkflowEndpoints.Authorize(database, user, configuration,store.GetSettings(),store);
         if (mode is not ("shrink" or "full" or "dt" or "developer_copy")) throw new InputException("Источник: shrink, full, dt или developer_copy.");
         if (mode != "developer_copy" && sourceDatabase is not null) throw new InputException("База-источник задаётся только для developer_copy.");
         var settings = store.GetSettings() ?? throw new InputException("Подключение не настроено.");
@@ -47,7 +47,7 @@ public sealed class McpPlans(Store store, ISqlGateway gateway, IRefreshInspector
         if (target is null || target.State != "ONLINE" || target.IsSnapshot) throw new InputException("База назначения не найдена или недоступна.");
         database = target.Name;
         var type = WorkflowEndpoints.ResolveBackupType(store, parsed.SourceKey);
-        var sources = WorkflowEndpoints.CopySources(databases, database, parsed.SourceKey).ToArray();
+        var sources = WorkflowEndpoints.CopySources(databases, database, parsed.SourceKey,settings,store).ToArray();
         if (mode == "developer_copy" && string.IsNullOrEmpty(sourceDatabase))
             return new
             {
@@ -105,7 +105,7 @@ public sealed class McpPlans(Store store, ISqlGateway gateway, IRefreshInspector
         AppUser user, string owner, CancellationToken token)
     {
         var plan = store.GetMcpPlan(planId, owner) ?? throw new InputException("План не найден или принадлежит другому подключению.");
-        WorkflowEndpoints.Authorize(plan.Database, user, configuration);
+        var parsed=WorkflowEndpoints.Authorize(plan.Database, user, configuration,store.GetSettings(),store);
         if (store.GetMcpPlanJob(planId, owner) is { } previous) return previous.Public();
         if (!confirmReplace) throw new InputException("Требуется явное указание пользователя заменить содержимое этой базы.");
         if (!Guid.TryParse(requestId, out var requestGuid)) throw new InputException("request_id должен быть UUID для защиты от повторного запуска.");
@@ -118,13 +118,13 @@ public sealed class McpPlans(Store store, ISqlGateway gateway, IRefreshInspector
         var selection = plan.Selection;
         if (selection.Mode == "developer_copy")
         {
-            var sources = WorkflowEndpoints.CopySources(await gateway.List(settings, token), plan.Database, Rules.ParseDatabase(plan.Database)!.SourceKey);
+            var sources = WorkflowEndpoints.CopySources(await gateway.List(settings, token), plan.Database, parsed.SourceKey,settings,store);
             if (!sources.Any(x => x.Name.Equals(selection.SourceName, StringComparison.OrdinalIgnoreCase))) throw new InputException("База-источник недоступна. Подготовьте новый план.");
         }
         var request = new WorkflowRequest(settings, selection.Mode == "developer_copy" ? "" : selection.SourceName, null, [], selection.Mode == "shrink", confirmDisconnect,
             SourceDatabase: selection.Mode == "developer_copy" ? selection.SourceName : null, UsePreparedShrink: selection.Mode == "shrink",
             UseDt: selection.Mode == "dt", Pipeline: plan.Pipeline, Selection: selection);
-        var job = store.CreateMcpJob(user.Name, Rules.ParseDatabase(plan.Database)!.SourceKey, plan.Database, request, new(planId, owner, requestId));
+        var job = store.CreateMcpJob(user.Name, parsed.SourceKey, plan.Database, request, new(planId, owner, requestId));
         jobs.Enqueue(job);
         return job.Public();
     }
@@ -136,7 +136,7 @@ public sealed class McpPlans(Store store, ISqlGateway gateway, IRefreshInspector
         var user = new AppUser(selection.Actor, "domain", store.GetWindowsAdmins().Contains(selection.Actor, StringComparer.OrdinalIgnoreCase),
             Rules.OwnerFromIdentity(selection.Actor), (access.TestContourOperators ?? []).Contains(selection.Actor, StringComparer.OrdinalIgnoreCase));
         if (!access.Enabled) throw new InputException("Доменный доступ отключён.");
-        var parsed = WorkflowEndpoints.Authorize(database, user, configuration);
+        var parsed = WorkflowEndpoints.Authorize(database, user, configuration,settings,store);
         var currentType = WorkflowEndpoints.ResolveBackupType(store, parsed.SourceKey);
         var pipeline = store.GetRestorePipeline(settings.Server, currentType, selection.Mode == "dt" ? "dt" : "bak");
         if (Hash(settings, currentType, pipeline) != selection.ConfigurationHash) throw new InputException("Настройки восстановления изменились. Подготовьте новый план.");

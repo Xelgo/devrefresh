@@ -12,11 +12,12 @@ public sealed class RestorePipelineExecutor(OneCDomainService oneC)
         }
         _=OneCConfiguration.Require(settings);
     }
-    public Task<RestoreOperationResult[]> Apply(SqlSettings settings,RestorePipeline? pipeline,string target,string id,Action<string> progress,CancellationToken token)
+    public Task<RestoreOperationResult[]> Apply(SqlSettings settings,RestorePipeline? pipeline,string target,string id,Action<string> progress,CancellationToken token,
+        string? accessCode=null)
     {
         Validate(settings,pipeline);
         return pipeline is null || pipeline.Operations.Length==0 ? Task.FromResult(Array.Empty<RestoreOperationResult>())
-            : oneC.Apply(settings,pipeline,target,id,progress,token);
+            : oneC.Apply(settings,pipeline,target,id,progress,token,accessCode);
     }
     public Task RecoverPending()=>oneC.RecoverPending();
 }

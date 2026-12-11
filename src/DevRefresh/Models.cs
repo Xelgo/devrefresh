@@ -10,7 +10,8 @@ public sealed record SqlSettings(string Server, string Authentication, string Us
     string ProtectedPassword, string BackupDirectory, string SqlBackupDirectory,
     bool TrustServerCertificate, bool RunDbccCheckDb = true,
     string ShrinkBackupDirectory = "", string SqlShrinkBackupDirectory = "",
-    string CopyBackupDirectory = "", string SqlCopyBackupDirectory = "", DtRestoreSettings? DtRestore = null, OneCSettings? OneC = null);
+    string CopyBackupDirectory = "", string SqlCopyBackupDirectory = "", DtRestoreSettings? DtRestore = null, OneCSettings? OneC = null,
+    DevRasSettings? Ras = null, string[]? PreviousDevPools = null);
 public sealed record SettingsInput(string Server, string Authentication, string Username,
     string? Password, string BackupDirectory, string SqlBackupDirectory,
     bool TrustServerCertificate, bool? RunDbccCheckDb = null,
@@ -22,7 +23,7 @@ public sealed record SecurityInput(string[]? WindowsAdmins, string? NewPassword,
     bool? WindowsEnabled = null, bool? WindowsAutoSignIn = null, string[]? TestContourOperators = null);
 public sealed record WindowsAccess(bool Enabled, bool AutoSignIn, string[]? TestContourOperators = null);
 public sealed record LogRetentionInput(int Days);
-public sealed record DatabaseName(string SourceKey, string OwnerKey, bool IsTestContour = false);
+public sealed record DatabaseName(string SourceKey, string OwnerKey, bool IsTestContour = false, string Pool = "dev");
 public sealed record BackupFile(string Name, long Size, DateTimeOffset ModifiedAt, string SourceKey, DateOnly? BackupDate);
 public sealed record DatabaseEntry(string Name, string SourceKey, string OwnerKey,
     string State, BackupFile? Backup, long? SizeBytes = null, string? BackupSourceKey = null,
@@ -31,7 +32,12 @@ public sealed record SqlDatabaseInfo(string Name, string State, long? SizeBytes 
 public sealed record AuditEntry(long Id, string At, string Actor, string Action, string Detail);
 public sealed record ConnectionResult(string ServerName, string Version, string Edition);
 
-public sealed class InputException(string message) : Exception(message);
+public sealed class InputException(string message) : Exception(message)
+{
+    public string? Code => Message.StartsWith('[') && Message.IndexOf("] ",StringComparison.Ordinal) is >1 and <80
+        ? Message[1..Message.IndexOf(']')] : null;
+    public string UserMessage => Code is { } code ? Message[(code.Length+3)..] : Message;
+}
 public sealed class SqlServiceException(string message, int? number = null, Exception? innerException = null)
     : Exception(message, innerException)
 {
@@ -47,21 +53,30 @@ public static partial class Rules
     [GeneratedRegex(@"^[a-zA-Z0-9_.-]{3,64}$", RegexOptions.CultureInvariant)]
     private static partial Regex AdminPattern();
 
-    public static DatabaseName? ParseDatabase(string name)
+    public static bool IsNameKey(string value) => KeyPattern().IsMatch(value);
+
+    public static DatabaseName? ParseDatabase(string name, SqlSettings? settings = null) =>
+        ParseDatabaseWithPools(name,settings?.Ras is null ? null : (settings.PreviousDevPools??[]).Append(settings.Ras.Pool));
+
+    internal static DatabaseName? ParseDatabaseWithPools(string name,IEnumerable<string>? pools)
     {
-        const string marker = "_dev_";
-        var index = name.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        var markers = (pools??[]).Append("dev")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(pool => (Pool:pool, Marker:$"_{pool}_"))
+            .Select(x => (x.Pool, x.Marker, Index:name.IndexOf(x.Marker, StringComparison.OrdinalIgnoreCase)))
+            .Where(x => x.Index > 0).OrderBy(x => x.Index).ThenByDescending(x => x.Marker.Length);
+        var (pool, marker, index) = markers.FirstOrDefault(("", "", -1));
         if (index < 0 && name.EndsWith("_tk", StringComparison.OrdinalIgnoreCase))
         {
             var testSource = name[..^3];
             return KeyPattern().IsMatch(testSource) ? new(testSource.ToLowerInvariant(), "", true) : null;
         }
-        if (index < 1 || name.IndexOf(marker, index + marker.Length, StringComparison.OrdinalIgnoreCase) >= 0)
-            return null;
+        if (index < 1) return null;
+        if(pools is null && name.IndexOf(marker,index+marker.Length-1,StringComparison.OrdinalIgnoreCase)>=0) return null;
         var source = name[..index];
         var owner = name[(index + marker.Length)..];
         return KeyPattern().IsMatch(source) && KeyPattern().IsMatch(owner)
-            ? new(source.ToLowerInvariant(), owner.ToLowerInvariant()) : null;
+            ? new(source.ToLowerInvariant(), owner.ToLowerInvariant(), Pool:pool) : null;
     }
 
     public static string? OwnerFromIdentity(string identity)
@@ -79,7 +94,7 @@ public static partial class Rules
     }
 
     private static bool ContainsOwner(DatabaseName database, string? owner) => !string.IsNullOrEmpty(owner)
-        && $"{database.SourceKey}_dev_{database.OwnerKey}".Contains(owner, StringComparison.OrdinalIgnoreCase);
+        && $"{database.SourceKey}_{database.Pool}_{database.OwnerKey}".Contains(owner, StringComparison.OrdinalIgnoreCase);
 
     public static bool CanAccessDatabase(DatabaseName? database, AppUser user) => database is not null &&
         (user.IsAdmin || (database.IsTestContour

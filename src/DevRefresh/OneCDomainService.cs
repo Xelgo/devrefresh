@@ -14,11 +14,13 @@ public sealed class OneCDomainService(SettingsService settingsService,IDataProte
     private readonly string folder=Path.Combine(Path.GetFullPath(configuration["DataDirectory"]??"App_Data",environment.ContentRootPath),"oneC-auth");
     private IDataProtector Protector=>protection.CreateProtector("DevRefresh.OneC.AuthRecovery.v1");
 
-    public async Task<RestoreOperationResult[]> Apply(SqlSettings sql,RestorePipeline pipeline,string target,string id,Action<string> progress,CancellationToken token)
+    public async Task<RestoreOperationResult[]> Apply(SqlSettings sql,RestorePipeline pipeline,string target,string id,Action<string> progress,CancellationToken token,
+        string? accessCode=null)
     {
         var settings=OneCConfiguration.Require(sql);
         var domains=pipeline.Operations.Select(operation=>operation.TargetDomain).ToArray();
-        var request=new OneCWorkerRequest(id,target,settingsService.ConnectionString(sql),settings,domains,Path.Combine(folder,id+".epf"));
+        var request=new OneCWorkerRequest(id,target,settingsService.ConnectionString(sql),settings,domains,Path.Combine(folder,id+".epf"),
+            accessCode,sql.PreviousDevPools?.Append(sql.Ras?.Pool??"dev").ToArray()??[sql.Ras?.Pool??"dev"]);
         Validate(request);
         Directory.CreateDirectory(folder);
         var journal=Path.Combine(folder,id+".protected");
@@ -32,7 +34,7 @@ public sealed class OneCDomainService(SettingsService settingsService,IDataProte
             await using(var destination=File.Create(request.ProcessorPath))await source.CopyToAsync(destination,token);
             progress("Операции после восстановления · Подмена домена через 1С");
             var password=new SqlConnectionStringBuilder(request.ConnectionString).Password;
-            var result=await runner.Run(WorkerStart(id),input,TimeSpan.FromSeconds(settings.TimeoutSeconds),[password],token,"Операция 1С");
+            var result=await runner.Run(WorkerStart(id),input,TimeSpan.FromSeconds(settings.TimeoutSeconds),[password,accessCode??""],token,"Операция 1С");
             if(result.ExitCode!=0)throw new InputException("Не удалось выполнить обработку 1С. "+result.Output);
             var written=JsonSerializer.Deserialize<OneCWorkerResult>(result.Output)??throw new InputException("Не получен результат обработки 1С.");
             DeleteJournal(request);
@@ -94,7 +96,7 @@ public sealed class OneCDomainService(SettingsService settingsService,IDataProte
 
     private void Validate(OneCWorkerRequest request)
     {
-        if(!Guid.TryParseExact(request.JobId,"N",out _) || Rules.ParseDatabase(request.Database) is null
+        if(!Guid.TryParseExact(request.JobId,"N",out _) || !request.HasValidDatabase()
             || Path.GetFullPath(request.ProcessorPath)!=Path.Combine(folder,request.JobId+".epf"))
             throw new InputException("Некорректный журнал операции 1С.");
     }

@@ -9,7 +9,7 @@ internal sealed record IbcmdProcessResult(int ExitCode,string Output);
 public sealed class IbcmdProcessRunner
 {
     internal async Task<IbcmdProcessResult> Run(ProcessStartInfo start,string? password,TimeSpan timeout,
-        string[] secrets,CancellationToken token,string operationName="IBCMD")
+        string[] secrets,CancellationToken token,string operationName="IBCMD",int maxOutputChars=8192,bool requireCompleteOutput=false)
     {
         token.ThrowIfCancellationRequested();
         start.UseShellExecute=false;start.CreateNoWindow=true;start.WindowStyle=ProcessWindowStyle.Hidden;
@@ -21,18 +21,24 @@ public sealed class IbcmdProcessRunner
         catch(Win32Exception){throw new InputException($"Не удалось запустить {operationName}. Проверьте установку платформы и права службы.");}
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(timeout);
-        async Task<string> Drain(StreamReader reader)
+        async Task<(string Text,bool Truncated)> Drain(StreamReader reader)
         {
             var tail=new StringBuilder();
+            var truncated=false;
             while(await reader.ReadLineAsync(deadline.Token) is {} line)
             {
-                foreach(var secret in secrets.Where(x=>x.Length>0).OrderByDescending(x=>x.Length))
-                    line=line.Replace(secret,"[скрыто]",StringComparison.Ordinal);
+                if(!requireCompleteOutput)
+                    foreach(var secret in secrets.Where(x=>x.Length>0).OrderByDescending(x=>x.Length))
+                        line=line.Replace(secret,"[скрыто]",StringComparison.Ordinal);
                 line=new string(line.Where(x=>!char.IsControl(x) || x=='\t').ToArray());
                 tail.AppendLine(line.Length>2048?line[..2048]:line);
-                if(tail.Length>8192)tail.Remove(0,tail.Length-8192);
+                if(tail.Length>maxOutputChars)
+                {
+                    truncated=true;
+                    tail.Remove(0,tail.Length-maxOutputChars);
+                }
             }
-            return tail.ToString();
+            return (tail.ToString(),truncated);
         }
         var stdout=Drain(process.StandardOutput);var stderr=Drain(process.StandardError);
         try
@@ -45,7 +51,12 @@ public sealed class IbcmdProcessRunner
             catch(IOException) { } // Preserve diagnostics if IBCMD exited before reading stdin.
             await process.WaitForExitAsync(deadline.Token);
             var output=await Task.WhenAll(stdout,stderr);
-            return new(process.ExitCode,string.Join("\n",output).Trim());
+            if(requireCompleteOutput && output.Any(x=>x.Truncated))throw new InputException($"Слишком большой ответ {operationName}.");
+            var message=string.Join("\n",output.Select(x=>x.Text)).Trim();
+            if(requireCompleteOutput && process.ExitCode!=0)
+                foreach(var secret in secrets.Where(x=>x.Length>0).OrderByDescending(x=>x.Length))
+                    message=message.Replace(secret,"[скрыто]",StringComparison.Ordinal);
+            return new(process.ExitCode,message);
         }
         catch(OperationCanceledException)
         {

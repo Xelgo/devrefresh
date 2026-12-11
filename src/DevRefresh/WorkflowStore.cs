@@ -99,9 +99,10 @@ public sealed partial class Store
         var id=Guid.NewGuid().ToString("N");var at=now.ToString("O");
         var scheduledUtc = scheduledAt?.ToUniversalTime().ToString("O");
         using var db=Open();using var tx=db.BeginTransaction(deferred:false);using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        var plansTable=request.Creation is null ? "mcp_restore_plans" : "dev_create_plans";
         if(mcp is not null)
         {
-            cmd.CommandText="SELECT job_id,expires_at FROM mcp_restore_plans WHERE id=$plan AND owner=$owner";
+            cmd.CommandText=$"SELECT job_id,expires_at FROM {plansTable} WHERE id=$plan AND owner=$owner";
             cmd.Parameters.AddWithValue("$plan",mcp.PlanId);cmd.Parameters.AddWithValue("$owner",mcp.Owner);
             string? previous;string expiry;
             using(var row=cmd.ExecuteReader())
@@ -112,7 +113,7 @@ public sealed partial class Store
             if(previous is not null){tx.Rollback();return GetJob(previous)!;}
             if(DateTimeOffset.Parse(expiry)<=now)throw new InputException("План истёк.");
             cmd.Parameters.Clear();
-            cmd.CommandText="SELECT COUNT(*) FROM mcp_restore_plans WHERE owner=$owner AND request_id=$request AND id<>$plan";
+            cmd.CommandText=$"SELECT COUNT(*) FROM {plansTable} WHERE owner=$owner AND request_id=$request AND id<>$plan";
             cmd.Parameters.AddWithValue("$owner",mcp.Owner);cmd.Parameters.AddWithValue("$request",mcp.RequestId);cmd.Parameters.AddWithValue("$plan",mcp.PlanId);
             if(Convert.ToInt32(cmd.ExecuteScalar())!=0)throw new InputException("Этот request_id уже использован для другого плана.");
             cmd.Parameters.Clear();
@@ -166,7 +167,7 @@ public sealed partial class Store
         cmd.ExecuteNonQuery();
         if(mcp is not null)
         {
-            cmd.Parameters.Clear();cmd.CommandText="UPDATE mcp_restore_plans SET job_id=$job,request_id=$request WHERE id=$plan AND owner=$owner AND job_id IS NULL";
+            cmd.Parameters.Clear();cmd.CommandText=$"UPDATE {plansTable} SET job_id=$job,request_id=$request WHERE id=$plan AND owner=$owner AND job_id IS NULL";
             cmd.Parameters.AddWithValue("$job",id);cmd.Parameters.AddWithValue("$request",mcp.RequestId);
             cmd.Parameters.AddWithValue("$plan",mcp.PlanId);cmd.Parameters.AddWithValue("$owner",mcp.Owner);
             if(cmd.ExecuteNonQuery()!=1)throw new InputException("План уже использован.");
@@ -226,7 +227,7 @@ public sealed partial class Store
             source.Value = job.SourceKey;
             target.Value = (object?)job.Target ?? DBNull.Value;
             var canReadTargetHistory = job.Target is not null
-                && Rules.CanAccessDatabase(Rules.ParseDatabase(job.Target),user);
+                && Rules.CanAccessDatabase(Rules.ParseDatabase(job.Target,job.Request.Settings),user);
             shared.Value = user.IsAdmin || canReadTargetHistory ? 1 : 0;
             started.Value = job.StartedAt!.Value.ToString("O");
             shrink.Value = job.Request.Shrink ? 1 : 0;

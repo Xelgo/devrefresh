@@ -123,7 +123,7 @@ public sealed class ReductionExecutor(RestoreSql sql, ILogger<ReductionExecutor>
         string? jobId=null,bool cleanBinaryData=false)
     {
         progress("Проверка условий сокращения");
-        if(Rules.ParseDatabase(database) is null && database!="DevRefreshStage_"+analysis.Id)
+        if(Rules.ParseDatabase(database,settings) is null && database!="DevRefreshStage_"+analysis.Id)
             throw new InputException("Удаление разрешено только в Dev-базе либо служебной базе текущего анализа.");
         if (cleanBinaryData && (!shrink || rollbackOnly || previewOnly || jobId!=analysis.Id ||
             !Guid.TryParseExact(analysis.Id,"N",out _) || database!="DevRefreshStage_"+analysis.Id))

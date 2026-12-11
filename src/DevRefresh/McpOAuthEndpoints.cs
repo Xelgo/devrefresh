@@ -66,7 +66,7 @@ public static class McpOAuthEndpoints
             {
                 resource = settings.Resource,
                 authorization_servers = new[] { settings.Issuer.AbsoluteUri },
-                scopes_supported = new[] { McpConfiguration.ReadScope, McpConfiguration.RestoreScope },
+                scopes_supported = new[] { McpConfiguration.ReadScope, McpConfiguration.RestoreScope, McpConfiguration.CreateScope },
                 bearer_methods_supported = new[] { "header" },
                 resource_name = "DevRefresh"
             }));
@@ -90,6 +90,7 @@ public static class McpOAuthEndpoints
             descriptor.Permissions.UnionWith([Permissions.Endpoints.Authorization,Permissions.Endpoints.Token,Permissions.Endpoints.Revocation,
                 Permissions.GrantTypes.AuthorizationCode,Permissions.GrantTypes.RefreshToken,Permissions.ResponseTypes.Code,
                 Permissions.Prefixes.Scope+McpConfiguration.ReadScope,Permissions.Prefixes.Scope+McpConfiguration.RestoreScope,
+                Permissions.Prefixes.Scope+McpConfiguration.CreateScope,
                 Permissions.Prefixes.Resource+settings.Resource]);
             descriptor.Requirements.Add(Requirements.Features.ProofKeyForCodeExchange);
             await manager.CreateAsync(descriptor, token);
@@ -126,8 +127,8 @@ public static class McpOAuthEndpoints
         if (request.RedirectUri is null || !settings.AllowsRedirect(request.RedirectUri))
             return OAuthError(Errors.InvalidRequest, "Адрес возврата больше не разрешён администратором.");
         if (!request.GetResources().SequenceEqual(new[] { settings.Resource })) return OAuthError(Errors.InvalidTarget, "Укажите resource с точным URL MCP этой службы.");
-        if (!request.GetScopes().Contains(McpConfiguration.ReadScope) || request.GetScopes().Any(x => x is not (McpConfiguration.ReadScope or McpConfiguration.RestoreScope or Scopes.OfflineAccess)))
-            return OAuthError(Errors.InvalidScope, "Требуется devrefresh.read; дополнительно доступны devrefresh.restore и offline_access.");
+        if (!request.GetScopes().Contains(McpConfiguration.ReadScope) || request.GetScopes().Any(x => x is not (McpConfiguration.ReadScope or McpConfiguration.RestoreScope or McpConfiguration.CreateScope or Scopes.OfflineAccess)))
+            return OAuthError(Errors.InvalidScope, "Требуется devrefresh.read. Дополнительно доступны devrefresh.restore, devrefresh.create и offline_access.");
         if (request.CodeChallengeMethod != CodeChallengeMethods.Sha256) return OAuthError(Errors.InvalidRequest, "Требуется PKCE S256.");
         context.Response.Headers.ContentSecurityPolicy = BrowserSecurityPolicy.ForOAuthConsent(settings, request.RedirectUri);
         if (!store.GetWindowsAccess(context.RequestServices.GetRequiredService<IConfiguration>()).Enabled)
@@ -153,12 +154,13 @@ public static class McpOAuthEndpoints
             var hidden = string.Concat(context.Request.Query.SelectMany(p => p.Value.Select(v => $"<input type=\"hidden\" name=\"{E(p.Key)}\" value=\"{E(v)}\">")));
             var anti = csrf.GetAndStoreTokens(context);
             var restore = request.GetScopes().Contains(McpConfiguration.RestoreScope);
+            var create = request.GetScopes().Contains(McpConfiguration.CreateScope);
             var body = $"""
                 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Доступ MCP — DevRefresh</title><link rel="stylesheet" href="/styles.css"></head>
                 <body><main class="oauth-consent"><div class="eyebrow">DevRefresh · Подключение MCP</div><h1>Разрешить доступ?</h1>
                 <p>Доменная учётка: <strong>{E(user.Name)}</strong></p><p>Клиент: <strong>{E(await applications.GetDisplayNameAsync(application))}</strong></p>
                 <p>Адрес возврата: <span class="mono">{E(request.RedirectUri)}</span></p>
-                <ul><li>Просмотр доступных баз, копий и заданий.</li>{(restore ? "<li>Восстановление доступных вам баз с заменой их содержимого.</li>" : "")}</ul>
+                <ul><li>Просмотр доступных баз, копий и заданий.</li>{(restore ? "<li>Восстановление доступных вам баз с заменой их содержимого.</li>" : "")}{(create ? "<li>Создание новых баз разработки на настроенном сервере 1С.</li>" : "")}</ul>
                 <p>Действуют ваши текущие права devRefresh. Доступ можно отозвать в разделе «Подключения MCP».</p>
                 <form method="post" action="/oauth/authorize">{hidden}<input type="hidden" name="{E(anti.FormFieldName)}" value="{E(anti.RequestToken)}">
                 <div class="dialog-actions"><button class="button" name="decision" value="deny">Отказать</button><button class="button primary" name="decision" value="allow">Разрешить</button></div></form></main></body></html>

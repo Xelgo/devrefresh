@@ -4,7 +4,7 @@ public sealed partial class WorkflowService
 {
     private async Task<RunResult> RunDt(WorkflowJob job,WorkflowRunTiming timing,Action<string> progress,CancellationToken token)
     {
-        if(job.Kind!="refresh" || job.Target is not {} target || Rules.ParseDatabase(target)?.SourceKey!=job.SourceKey ||
+        if(job.Kind!="refresh" || job.Target is not {} target || Rules.ParseDatabase(target,job.Request.Settings)?.SourceKey!=job.SourceKey ||
             job.Request.Shrink || job.Request.SourceDatabase is not null || !Guid.TryParseExact(job.Id,"N",out _))
             throw new InputException("Некорректное задание загрузки .dt.");
         var settings=store.GetSettings()??throw new InputException("Не настроено подключение.");

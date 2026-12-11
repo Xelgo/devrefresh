@@ -164,7 +164,7 @@ public sealed class OAuthMcpTests
         using var response=await host.Anonymous.PostAsync("/mcp",null);
         Assert.Equal(HttpStatusCode.Unauthorized,response.StatusCode);
         Assert.Contains("resource_metadata=\"https://localhost/.well-known/oauth-protected-resource/mcp\"",response.Headers.WwwAuthenticate.ToString());
-        Assert.Contains("scope=\"devrefresh.read devrefresh.restore\"",response.Headers.WwwAuthenticate.ToString());
+        Assert.Contains("scope=\"devrefresh.read devrefresh.restore devrefresh.create\"",response.Headers.WwwAuthenticate.ToString());
     }
 
     [Theory]
@@ -203,14 +203,19 @@ public sealed class OAuthMcpTests
     }
 
     [Fact]
-    public async Task TokensIdentifyTheUserAndExposeSevenMethodsButCannotAuthenticateWebAdminApi()
+    public async Task TokensIdentifyTheUserAndExposeToolsButCannotAuthenticateWebAdminApi()
     {
         using var host=new Host();var tokens=await host.Tokens();
         var identity=Host.Payload(await host.Tool(tokens.Access,"get_identity"));
         Assert.True(identity["name"] is not null,identity.ToJsonString());
         Assert.Equal(Account,identity["name"]!.GetValue<string>());
         Assert.False(identity["isAdmin"]!.GetValue<bool>());
-        var tools=await host.Rpc(tokens.Access,"tools/list");Assert.Equal(7,tools["result"]!["tools"]!.AsArray().Count);
+        var tools=await host.Rpc(tokens.Access,"tools/list");
+        Assert.Contains(tools["result"]!["tools"]!.AsArray(),entry=>entry!["name"]!.GetValue<string>()=="start_create_database");
+        Assert.False(identity["canCreate"]!.GetValue<bool>());
+        var denied=await host.Tool(tokens.Access,"prepare_create_database",new{database_type="bp",mode="empty"});
+        Assert.True(denied["isError"]!.GetValue<bool>());
+        Assert.Contains("devrefresh.create",denied.ToJsonString());
         var databases=Host.Payload(await host.Tool(tokens.Access,"list_databases"));
         Assert.Equal(new[]{Database},databases["databases"]!.AsArray().Select(x=>x!["name"]!.GetValue<string>()));
         using var request=new HttpRequestMessage(HttpMethod.Get,"/api/admin/settings");request.Headers.Authorization=new("Bearer",tokens.Access);
@@ -346,7 +351,7 @@ public sealed class OAuthMcpTests
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var client=await McpClient.CreateAsync(transport,cancellationToken:timeout.Token);
         var tools=await client.ListToolsAsync(cancellationToken:timeout.Token);
-        Assert.Equal(7,tools.Count);
+        Assert.Contains(tools,tool=>tool.Name=="get_create_database_options");
         var result=await client.CallToolAsync("get_identity",cancellationToken:timeout.Token);
         Assert.NotEqual(true,result.IsError);
         Assert.Contains("demo_owner",string.Join("",result.Content.OfType<TextContentBlock>().Select(x=>x.Text)));

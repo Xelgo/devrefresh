@@ -5,20 +5,25 @@ const fs = require('node:fs');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname,'../../src/DevRefresh/wwwroot/app.js'),'utf8')
   .replace(/\nstart\(\);\s*$/, '\n');
+const creationSource = fs.readFileSync(path.join(__dirname,'../../src/DevRefresh/wwwroot/dev-create.js'),'utf8');
 
 function context() {
   const content = {innerHTML:''};
   const listeners = {};
   class Form {}
   const ctx = vm.createContext({Date,Intl,AbortSignal,HTMLFormElement:Form,
-    document:{querySelector:()=>content,addEventListener:(name,handler)=>{listeners[name]=handler;}},
+    document:{querySelector:()=>content,addEventListener:(name,handler)=>{
+      const previous=listeners[name];
+      listeners[name]=previous?async event=>{await previous(event);await handler(event);}:handler;
+    }},
     renderDashboardJobs:()=>{},setTimeout,clearTimeout});
   vm.runInContext(source,ctx);
+  vm.runInContext(creationSource,ctx);
   vm.runInContext(`
     loadUpdatePanel=async()=>{};
     updateAuthenticationFields=()=>{};
     state.session={user:{isAdmin:true,ownerKey:'alice'}};
-    state.settings={connection:{configured:false},windowsAuthentication:{enabled:true,autoSignIn:false},
+    state.settings={connection:{configured:false},devRas:{port:1545,pool:'dev'},windowsAuthentication:{enabled:true,autoSignIn:false},
       windowsAdmins:[],testContourOperators:['CORP\\\\alice'],localUsername:'admin',logRetentionDays:14};
   `,ctx);
   return {ctx,content,listeners,Form};

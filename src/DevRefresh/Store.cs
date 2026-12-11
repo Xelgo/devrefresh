@@ -88,6 +88,9 @@ public sealed partial class Store
         using var transaction = db.BeginTransaction();
         using var cmd = db.CreateCommand();
         cmd.Transaction = transaction;
+        cmd.CommandText = "SELECT value FROM settings WHERE id=1";
+        if(cmd.ExecuteScalar() is string current && JsonSerializer.Deserialize<SqlSettings>(current) is { } previous)
+            settings=settings with {Ras=previous.Ras,PreviousDevPools=previous.PreviousDevPools};
         cmd.CommandText = "INSERT INTO settings VALUES(1,$value) ON CONFLICT(id) DO UPDATE SET value=excluded.value";
         cmd.Parameters.AddWithValue("$value", JsonSerializer.Serialize(settings));
         cmd.ExecuteNonQuery();

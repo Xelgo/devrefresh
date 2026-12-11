@@ -11,15 +11,17 @@ public sealed class RefreshInspector(RestoreSql sql) : IRefreshInspector
 
 public sealed class RefreshOperations(Store store, ISqlGateway gateway, WorkflowService jobs, IConfiguration configuration, IRefreshInspector inspector)
 {
-    public DatabaseName Authorize(string database, AppUser user) => WorkflowEndpoints.Authorize(database, user, configuration);
+    public DatabaseName Authorize(string database, AppUser user) => WorkflowEndpoints.Authorize(database, user, configuration,store.GetSettings(),store);
     public async Task<object> Databases(AppUser user, CancellationToken token)
     {
         var settings = store.GetSettings();
         if (settings is null) return new { Configured = false, Databases = Array.Empty<DatabaseEntry>(), BackupError = (string?)null };
         var databases = await gateway.List(settings, token);
         var allowed = configuration.GetSection("TestContour:AllowedTargets").Get<string[]>();
-        var visible = databases.Select(x => (Database: x, Parsed: Rules.ParseDatabase(x.Name)))
-            .Where(x => Rules.CanAccessDatabase(x.Parsed, user) && (allowed is not { Length: > 0 } || allowed.Contains(x.Database.Name, StringComparer.OrdinalIgnoreCase)));
+        var managed=store.CreationTargets(settings);
+        var visible = databases.Select(x => (Database: x, Parsed: Rules.ParseDatabase(x.Name,settings)))
+            .Where(x => WorkflowEndpoints.CanUseDatabase(x.Parsed,user,managed.GetValueOrDefault(x.Database.Name)) &&
+                (allowed is not { Length: > 0 } || allowed.Contains(x.Database.Name, StringComparer.OrdinalIgnoreCase)));
         var (backups, error) = BackupCatalog.Scan(settings.BackupDirectory);
         var (dtFiles, _) = DtRestoreConfiguration.Scan(settings);
         var aliases = store.GetBackupAliases();
@@ -38,7 +40,7 @@ public sealed class RefreshOperations(Store store, ISqlGateway gateway, Workflow
         var backupType = WorkflowEndpoints.ResolveBackupType(store, parsed.SourceKey);
         var (backups, backupError) = BackupCatalog.Scan(settings.BackupDirectory);
         var backup = backups.FirstOrDefault(b => b.SourceKey == backupType);
-        var sources = WorkflowEndpoints.CopySources(await gateway.List(settings, token), database, parsed.SourceKey);
+        var sources = WorkflowEndpoints.CopySources(await gateway.List(settings, token), database, parsed.SourceKey,settings,store);
         var ready = ShrinkBackups.Available(store, settings, parsed.SourceKey);
         var (dtFiles, dtError) = DtRestoreConfiguration.Scan(settings);
         var dtBackup = dtFiles.FirstOrDefault(x => x.SourceKey == backupType);
@@ -98,10 +100,10 @@ public sealed class RefreshOperations(Store store, ISqlGateway gateway, Workflow
         string? sourceDatabase = null;
         if (input.SourceDatabase is not null)
         {
-            if (input.BackupName is not null || !WorkflowRules.IsCopySource(input.SourceDatabase, input.Database, parsed.SourceKey))
+            if (input.BackupName is not null || !WorkflowRules.IsCopySource(input.SourceDatabase, input.Database, parsed.SourceKey,settings))
                 throw new InputException("Выберите один источник. Подходит резервный файл или другая Dev-база того же типа.");
             var databases = await gateway.List(settings, token);
-            sourceDatabase = WorkflowEndpoints.CopySources(databases, input.Database, parsed.SourceKey)
+            sourceDatabase = WorkflowEndpoints.CopySources(databases, input.Database, parsed.SourceKey,settings,store)
                 .FirstOrDefault(x => x.Name.Equals(input.SourceDatabase, StringComparison.OrdinalIgnoreCase))?.Name
                 ?? throw new InputException("База-источник не найдена или сейчас недоступна.");
         }

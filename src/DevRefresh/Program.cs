@@ -121,6 +121,11 @@ builder.Services.AddSingleton<StructureAnalyzer>();
 builder.Services.AddSingleton<DevDatabaseAnalysis>();
 builder.Services.AddSingleton<ReductionExecutor>();
 builder.Services.AddSingleton<WorkflowService>();
+builder.Services.AddSingleton<DevRas>();
+builder.Services.AddSingleton<IDevRasInventory>(services=>services.GetRequiredService<DevRas>());
+builder.Services.AddSingleton<IDevDirectory,WindowsDevDirectory>();
+builder.Services.AddSingleton<DevCreation>();
+builder.Services.AddSingleton<DevCreationWorker>();
 builder.Services.AddHostedService(sp=>sp.GetRequiredService<WorkflowService>());
 builder.Services.AddSingleton<WebUpdates>();
 builder.Services.AddSingleton<IPasswordHasher<LocalAdmin>, PasswordHasher<LocalAdmin>>();
@@ -192,7 +197,7 @@ app.Use(async (context, next) =>
     {
         app.Logger.LogInformation("Запрос отклонён: {Reason}. RequestId {RequestId}", ex.Message, context.TraceIdentifier);
         context.Response.StatusCode = 400;
-        await context.Response.WriteAsJsonAsync(new { error = ex.Message });
+        await context.Response.WriteAsJsonAsync(new { error = ex.UserMessage, code = ex.Code });
     }
     catch (SqlServiceException ex)
     {
@@ -313,6 +318,7 @@ app.MapPost("/api/logout", async (HttpContext context, SessionService sessions, 
 app.MapGet("/api/admin/settings", (Store store) => Results.Ok(new
 {
     connection = Rules.PublicSettings(store.GetSettings()),
+    devRas = DevRas.Public(store.GetSettings()?.Ras),
     windowsAdmins = store.GetWindowsAdmins(),
     windowsAuthentication = store.GetWindowsAccess(app.Configuration),
     testContourOperators = store.GetWindowsAccess(app.Configuration).TestContourOperators ?? [],
@@ -403,6 +409,7 @@ foreach (var route in new[] { "/", "/login", "/setup", "/connections" })
     app.MapGet(route, () => Results.File(Path.Combine(app.Environment.WebRootPath, "index.html"), "text/html; charset=utf-8"));
 
 app.MapWorkflow();
+app.MapDevCreation();
 app.MapMcpFeature();
 await app.InitializeMcp();
 

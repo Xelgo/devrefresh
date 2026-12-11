@@ -7,7 +7,7 @@ public sealed record MigrationResult(int FromVersion, int ToVersion, string? Bac
 
 public static class DatabaseMigrator
 {
-    public const int LatestVersion = 14;
+    public const int LatestVersion = 15;
     public static IReadOnlyList<SchemaMigration> Migrations { get; } =
     [
         new(1, "Initial administration and settings", """
@@ -85,6 +85,14 @@ public static class DatabaseMigrator
             CREATE TABLE mcp_restore_plans(id TEXT PRIMARY KEY,owner TEXT NOT NULL,expires_at TEXT NOT NULL,value TEXT NOT NULL,
                 job_id TEXT,request_id TEXT);
             CREATE UNIQUE INDEX mcp_restore_requests ON mcp_restore_plans(owner,request_id) WHERE request_id IS NOT NULL;
+            """),
+        new(15, "Dev database creation", """
+            CREATE TABLE dev_create_plans(id TEXT PRIMARY KEY,owner TEXT NOT NULL,expires_at TEXT NOT NULL,
+                value TEXT NOT NULL,job_id TEXT,request_id TEXT);
+            CREATE UNIQUE INDEX dev_create_requests ON dev_create_plans(owner,request_id) WHERE request_id IS NOT NULL;
+            CREATE TABLE dev_create_resources(job_id TEXT PRIMARY KEY REFERENCES workflow_jobs(id),value TEXT NOT NULL);
+            CREATE TABLE dev_create_owners(server TEXT COLLATE NOCASE NOT NULL,name TEXT COLLATE NOCASE NOT NULL,
+                owner TEXT NOT NULL, PRIMARY KEY(server,name));
             """)
     ];
 

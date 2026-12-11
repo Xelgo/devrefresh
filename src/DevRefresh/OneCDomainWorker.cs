@@ -5,7 +5,12 @@ using Microsoft.Data.SqlClient;
 
 namespace DevRefresh;
 
-internal sealed record OneCWorkerRequest(string JobId,string Database,string ConnectionString,OneCSettings Settings,string[] Domains,string ProcessorPath);
+internal sealed record OneCWorkerRequest(string JobId,string Database,string ConnectionString,OneCSettings Settings,string[] Domains,string ProcessorPath,
+    string? AccessCode=null,string[]? DevPools=null)
+{
+    public bool HasValidDatabase() => Rules.ParseDatabaseWithPools(Database,DevPools) is not null ||
+        Database==DevCreation.StageName(JobId) && Guid.TryParseExact(AccessCode,"N",out _);
+}
 internal sealed record OneCWorkerResult(int[] Written);
 
 internal static class OneCDomainWorker
@@ -14,7 +19,7 @@ internal static class OneCDomainWorker
     {
         if(!OperatingSystem.IsWindows())throw new InputException("Операция 1С доступна только в Windows.");
         var request=JsonSerializer.Deserialize<OneCWorkerRequest>(json)??throw new InputException("Нет параметров операции 1С.");
-        if(!Guid.TryParseExact(request.JobId,"N",out _) || Rules.ParseDatabase(request.Database) is null)
+        if(!Guid.TryParseExact(request.JobId,"N",out _) || !request.HasValidDatabase())
             throw new InputException("Некорректная база или задание операций 1С.");
         OneCConfiguration.Validate(request.Settings);
         foreach(var domain in request.Domains)RestorePipelineRules.ValidateDomain(domain);
@@ -42,7 +47,8 @@ internal static class OneCDomainWorker
             var root=(OneCCom.Dispatch)OneCCom.Create(request.Settings.PlatformDirectory);
             root.Set("PoolCapacity",0);
             OneCUserSnapshot.SaveAndClear(db,request.JobId,CancellationToken.None).GetAwaiter().GetResult();
-            var context=(OneCCom.Dispatch)root.Call("Connect",$"Srvr=\"{request.Settings.ClusterAddress}\";Ref=\"{request.Database}\";Usr=\"\";Pwd=\"\";WA=0;");
+            var access=request.AccessCode is null?"":$"UC={request.AccessCode};";
+            var context=(OneCCom.Dispatch)root.Call("Connect",$"Srvr=\"{request.Settings.ClusterAddress}\";Ref=\"{request.Database}\";Usr=\"\";Pwd=\"\";WA=0;{access}");
             // Keep this very connection alive while returning the original user storage.
             OneCUserSnapshot.Restore(db,request.JobId,CancellationToken.None).GetAwaiter().GetResult();
             var trust=(OneCCom.Dispatch)context.Call("NewObject","ОписаниеЗащитыОтОпасныхДействий");

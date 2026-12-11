@@ -18,7 +18,8 @@ async function loadMcpConnections() {
       <section class="card"><div class="card-body"><h2>Разрешённые подключения</h2>
       ${data.connections.length ? `<div class="table-wrap"><table><thead><tr><th>Клиент</th><th>Создано</th><th>Разрешения</th><th></th></tr></thead><tbody>${data.connections.map(connection => `<tr>
         <td>${esc(connection.client)}</td><td>${connection.createdAt ? formatDate(connection.createdAt) : "—"}</td>
-        <td>${connection.scopes.includes("devrefresh.restore") ? "Просмотр и восстановление" : "Просмотр"}</td>
+        <td>${["Просмотр", connection.scopes.includes("devrefresh.restore") ? "восстановление" : "",
+          connection.scopes.includes("devrefresh.create") ? "создание баз" : ""].filter(Boolean).join(", ")}</td>
         <td><button class="button" data-mcp-revoke="${esc(connection.id)}">Отозвать доступ</button></td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">Подключений пока нет.</p>'}
         <p class="muted">Отзыв запрещает новые обращения этого подключения. Уже запущенное восстановление продолжит работу.</p>
       </div></section>`}`;

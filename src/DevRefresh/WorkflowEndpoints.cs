@@ -27,7 +27,7 @@ public static class WorkflowEndpoints
             var profiles=store.GetProfiles();
             var aliases=store.GetBackupAliases();
             var schedules=store.GetShrinkSchedules();
-            var devTypes=databases.Select(d=>Rules.ParseDatabase(d.Name)?.SourceKey).OfType<string>()
+            var devTypes=databases.Select(d=>Rules.ParseDatabase(d.Name,settings)?.SourceKey).OfType<string>()
                 .Concat(profiles.Select(p=>p.SourceKey)).Concat(aliases.Keys).Concat(schedules.Select(s=>s.SourceKey)).Distinct().Order().ToArray();
             var types=devTypes.Concat(files.Select(f=>f.SourceKey)).Distinct().Order().ToArray();
             var currentProfiles=profiles.Where(p=>WorkflowRules.ProfileMatchesBackup(p,aliases.GetValueOrDefault(p.SourceKey,p.SourceKey)));
@@ -119,10 +119,10 @@ public static class WorkflowEndpoints
             Results.Ok(await refresh.Options(database,sessions.Current(context)!,token)));
         app.MapPost("/api/refresh/estimate",(ReductionEstimateInput input,HttpContext context,Store store,SessionService sessions,WorkflowService jobs)=>
         {
-            var parsed=Authorize(input.Database,sessions.Current(context)!,app.Configuration);
+            var parsed=Authorize(input.Database,sessions.Current(context)!,app.Configuration,store.GetSettings(),store);
             var profile=store.GetProfile(parsed.SourceKey);
             if(profile is null||profile.Revision!=input.ProfileRevision)throw new InputException("Профиль изменился. Откройте окно актуализации заново.");
-            if(input.SourceDatabase is not null && !WorkflowRules.IsCopySource(input.SourceDatabase,input.Database,parsed.SourceKey))
+            if(input.SourceDatabase is not null && !WorkflowRules.IsCopySource(input.SourceDatabase,input.Database,parsed.SourceKey,store.GetSettings()))
                 throw new InputException("Выберите другую Dev-базу того же типа.");
             if(input.SourceDatabase is null && !WorkflowRules.ProfileMatchesBackup(profile,ResolveBackupType(store,parsed.SourceKey)))
                 throw new InputException("Источник бэкапа изменился. Администратору нужно обновить профиль сокращения.");
@@ -172,13 +172,25 @@ public static class WorkflowEndpoints
     internal static string ResolveBackupType(Store store,string targetType) =>
         store.GetBackupAliases().GetValueOrDefault(targetType,targetType);
 
-    internal static IEnumerable<SqlDatabaseInfo> CopySources(IEnumerable<SqlDatabaseInfo> databases,string target,string sourceKey) =>
-        databases.Where(x=>x.State=="ONLINE" && !x.IsSnapshot && WorkflowRules.IsCopySource(x.Name,target,sourceKey));
-
-    internal static DatabaseName Authorize(string database,AppUser user,IConfiguration configuration)
+    internal static IEnumerable<SqlDatabaseInfo> CopySources(IEnumerable<SqlDatabaseInfo> databases,string target,string sourceKey,
+        SqlSettings? settings=null,Store? store=null)
     {
-        var parsed=Rules.ParseDatabase(database);
-        if(!Rules.CanAccessDatabase(parsed,user))throw new InputException("База недоступна для вашей учётной записи.");
+        var managed=settings is not null ? store?.CreationTargets(settings) : null;
+        return databases.Where(x=>x.State=="ONLINE" && !x.IsSnapshot &&
+            (managed?.GetValueOrDefault(x.Name) is null or {Status:"Succeeded"}) &&
+            WorkflowRules.IsCopySource(x.Name,target,sourceKey,settings));
+    }
+
+    internal static bool CanUseDatabase(DatabaseName? database,AppUser user,WorkflowJob? creation)
+        => creation is null ? Rules.CanAccessDatabase(database,user) :
+            creation.Status=="Succeeded" && (user.IsAdmin ||
+                string.Equals(creation.Request.Creation?.Owner,user.Name,StringComparison.OrdinalIgnoreCase));
+
+    internal static DatabaseName Authorize(string database,AppUser user,IConfiguration configuration,SqlSettings? settings=null,Store? store=null)
+    {
+        var parsed=Rules.ParseDatabase(database,settings);
+        if(parsed is null || !CanUseDatabase(parsed,user,settings is null ? null : store?.CreationTargets(settings).GetValueOrDefault(database)))
+            throw new InputException("База недоступна для вашей учётной записи.");
         var allowed=configuration.GetSection("TestContour:AllowedTargets").Get<string[]>();
         if(allowed is {Length:>0}&&!allowed.Contains(database,StringComparer.OrdinalIgnoreCase))throw new InputException("В тестовом контуре эта база не разрешена как назначение.");
         return parsed!;

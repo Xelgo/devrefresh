@@ -38,7 +38,7 @@ internal sealed class DevDatabaseAnalysis(Store store, ISqlGateway gateway, Rest
         {
             try
             {
-                databases = (await gateway.List(settings, token)).Where(IsDevDatabase)
+                databases = (await gateway.List(settings, token)).Where(x=>IsDevDatabase(x,settings))
                     .Select(database => database.Name).Order(StringComparer.OrdinalIgnoreCase).ToArray();
             }
             catch (SqlServiceException error) { databaseError = error.Message; }
@@ -50,7 +50,7 @@ internal sealed class DevDatabaseAnalysis(Store store, ISqlGateway gateway, Rest
 
     public async Task<DevAnalysisReport> Analyze(string? database, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(database) || Rules.ParseDatabase(database) is not { } parsed)
+        if (string.IsNullOrWhiteSpace(database) || Rules.ParseDatabase(database,store.GetSettings()) is not { } parsed)
             throw new InputException("Выберите Dev-базу для анализа.");
         if (!await running.WaitAsync(0, token))
             throw new InputException("Анализ Dev-базы уже выполняется. Дождитесь его завершения.");
@@ -60,7 +60,7 @@ internal sealed class DevDatabaseAnalysis(Store store, ISqlGateway gateway, Rest
         try
         {
             var settings = store.GetSettings() ?? throw new InputException("Подключение к SQL Server не настроено.");
-            var name = (await gateway.List(settings, timeout.Token)).FirstOrDefault(entry => IsDevDatabase(entry) &&
+            var name = (await gateway.List(settings, timeout.Token)).FirstOrDefault(entry => IsDevDatabase(entry,settings) &&
                 entry.Name.Equals(database, StringComparison.OrdinalIgnoreCase))?.Name
                 ?? throw new InputException("Dev-база не найдена или недоступна.");
             var id = Guid.NewGuid().ToString("N");
@@ -121,9 +121,9 @@ internal sealed class DevDatabaseAnalysis(Store store, ISqlGateway gateway, Rest
 
     private string ReportPath(Guid id) => Path.Combine(directory, id.ToString("N") + ".json");
 
-    private bool IsDevDatabase(SqlDatabaseInfo database)
+    private bool IsDevDatabase(SqlDatabaseInfo database,SqlSettings settings)
     {
-        if (database.IsSnapshot || database.State != "ONLINE" || Rules.ParseDatabase(database.Name) is null) return false;
+        if (database.IsSnapshot || database.State != "ONLINE" || Rules.ParseDatabase(database.Name,settings) is null) return false;
         var allowed = configuration.GetSection("TestContour:AllowedTargets").Get<string[]>();
         return allowed is not { Length: > 0 } || allowed.Contains(database.Name, StringComparer.OrdinalIgnoreCase);
     }

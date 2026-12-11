@@ -25,10 +25,12 @@ public sealed class IbcmdRestore(SettingsService settingsService,IDataProtection
         return version;
     }
 
-    internal IbcmdLaunch Prepare(SqlSettings settings,string database,string archive,string workingDirectory,Version version)
+    internal IbcmdLaunch Prepare(SqlSettings settings,string database,string? archive,string workingDirectory,Version version,string? creationId=null)
     {
-        if(Rules.ParseDatabase(database) is null)throw new InputException("Некорректная база назначения IBCMD.");
-        if(DtRestoreConfiguration.UnavailableReason(settings) is {} reason)throw new InputException(reason);
+        if(creationId is null ? Rules.ParseDatabase(database,settings) is null :
+            !Guid.TryParseExact(creationId,"N",out _) || database!=DevCreation.StageName(creationId))
+            throw new InputException("Некорректная база назначения IBCMD.");
+        if(archive is not null && DtRestoreConfiguration.UnavailableReason(settings) is {} reason)throw new InputException(reason);
         var dt=settings.DtRestore!;
         var protector=protection.CreateProtector(DtRestoreConfiguration.PasswordPurpose);
         string Unprotect(string value)
@@ -49,8 +51,9 @@ public sealed class IbcmdRestore(SettingsService settingsService,IDataProtection
             {WorkingDirectory=dt.IbcmdDirectory};
         foreach(var argument in new[]{"infobase","create","--dbms=MSSQLServer","--db-server="+settings.Server,
             "--db-name="+database,"--db-user="+sqlUser,"--request-db-pwd","--data="+workingDirectory,
-            "--create-database","--force","--restore="+archive})
+            "--create-database","--force"})
             start.ArgumentList.Add(argument);
+        if(archive is not null)start.ArgumentList.Add("--restore="+archive);
         return new(start,sqlUser,sqlPassword,TimeSpan.FromMinutes(dt.TimeoutMinutes));
     }
 
@@ -74,7 +77,7 @@ public sealed class IbcmdRestore(SettingsService settingsService,IDataProtection
         var result=await runner.Run(launch.Start,launch.SqlPassword,launch.Timeout,
             [launch.SqlPassword],token);
         if(result.ExitCode!=0)
-            throw new InputException($"IBCMD завершил загрузку .dt с кодом {result.ExitCode}. Проверьте учётные данные, версию платформы и монопольный доступ 1С. "+
+            throw new InputException($"IBCMD завершил создание базы с кодом {result.ExitCode}. Проверьте учётные данные, версию платформы и монопольный доступ 1С. "+
                 result.Output);
     }
 }

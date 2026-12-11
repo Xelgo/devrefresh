@@ -4,7 +4,8 @@ const dashboard = { jobs: [], timer: null, generation: 0, controller: null, erro
   renderedHost: null, renderedKey: null, user: null, serverOffset: 0, visibleForMs: 300000, inventoryDone: new Set() };
 const dashboardActive = job => job.status === "Queued" || job.status === "Running";
 const dashboardTerminal = job => ["Succeeded", "Failed", "Interrupted"].includes(job.status);
-const dashboardTitle = kind => ({ refresh: "Восстановление", analysis: "Анализ бэкапа", preview: "Проверка плана" }[kind] || kind);
+const dashboardTitle = kind => ({ refresh: "Восстановление", analysis: "Анализ бэкапа", preview: "Проверка плана",
+  "create-dev-database": "Создание Dev-базы" }[kind] || kind);
 const dashboardStatus = status => ({ Scheduled: "Запланировано", Queued: "В очереди", Running: "Выполняется", Succeeded: "Завершено", Failed: "Ошибка", Interrupted: "Прервано" }[status] || status);
 const backgroundLabel = status => ({
   Queued: "Освобождение места в очереди",
@@ -148,11 +149,16 @@ function rememberDashboardJob(job) {
   renderDashboardJobs();startDashboardJobs();
 }
 
-async function refreshDashboardDatabaseStates(generation, signal) {
+async function refreshDashboardDatabaseStates(generation, signal,created=false) {
   try {
     const current = await api("/api/databases", { signal });
     if (generation !== dashboard.generation || state.page !== "databases" || !state.databases) return;
     const lookup = new Map((current.databases || []).map(row => [row.name.toLowerCase(), row]));
+    if (created && (current.databases || []).some(row => !state.databases.databases.some(old => old.name.toLowerCase() === row.name.toLowerCase()))) {
+      state.databases = current;
+      databasePage();
+      return;
+    }
     for (const row of state.databases.databases || []) {
       const updated = lookup.get(row.name.toLowerCase());if (!updated) continue;
       const status = updated.state;row.state = status;row.sizeBytes = updated.sizeBytes ?? null;
@@ -178,12 +184,13 @@ async function pollDashboardJobs(generation) {
     dashboard.visibleForMs = Number(result.completedVisibleSeconds || 300) * 1000;
     dashboard.jobs = result.jobs;dashboard.error = null;
     const inventoryKey = j => j.id + (dashboardTerminal(j) ? ":finished" : ":ready");
-    const finished = result.jobs.filter(j => j.kind === "refresh" && (j.readyAt || dashboardTerminal(j)) && !dashboard.inventoryDone.has(inventoryKey(j)));
+    const finished = result.jobs.filter(j => ((j.kind === "refresh" && (j.readyAt || dashboardTerminal(j))) ||
+      (j.kind === "create-dev-database" && j.status === "Succeeded")) && !dashboard.inventoryDone.has(inventoryKey(j)));
     const ids = new Set(result.jobs.map(inventoryKey));
     dashboard.inventoryDone = new Set([...dashboard.inventoryDone].filter(id => ids.has(id)));
     renderDashboardJobs();
     if (finished.length) {
-      await refreshDashboardDatabaseStates(generation, controller.signal);
+      await refreshDashboardDatabaseStates(generation, controller.signal,finished.some(j => j.kind === "create-dev-database"));
       if (generation === dashboard.generation) for (const job of finished) dashboard.inventoryDone.add(inventoryKey(job));
     }
   } catch (error) {

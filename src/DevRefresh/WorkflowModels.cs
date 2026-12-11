@@ -18,7 +18,7 @@ public sealed record ReductionEstimateInput(string Database,string ProfileRevisi
 public sealed record WorkflowRequest(SqlSettings Settings,string BackupName,ReductionProfile? Profile,
     ReductionRule[] Rules,bool Shrink,bool ConfirmDisconnect,string? SourceDatabase=null,
     bool UsePreparedShrink=false,string? BuildSlot=null,bool ResolveLatestBackup=false,bool UseDt=false,RestorePipeline? Pipeline=null,
-    RestoreSelection? Selection=null);
+    RestoreSelection? Selection=null, DevCreationPlan? Creation=null);
 public sealed record WorkflowJob(string Id,string Kind,string Actor,string? Target,string SourceKey,
     string Status,string Stage,string CreatedAt,string UpdatedAt,WorkflowRequest Request,
     string? Result,string? Error,string? ResourceName,string? PinnedBackup,DateTimeOffset? ScheduledAt=null,DateTimeOffset? StartedAt=null,
@@ -73,10 +73,10 @@ public static class WorkflowRules
 {
     internal const string ObjectVersionsRegister = "РегистрСведений.ВерсииОбъектов";
 
-    public static bool IsCopySource(string source,string target,string sourceKey) =>
+    public static bool IsCopySource(string source,string target,string sourceKey,SqlSettings? settings=null) =>
         !source.Equals(target,StringComparison.OrdinalIgnoreCase)
-        && Rules.ParseDatabase(target) is {IsTestContour:false}
-        && Rules.ParseDatabase(source) is {IsTestContour:false} parsed && parsed.SourceKey==sourceKey;
+        && Rules.ParseDatabase(target,settings) is {IsTestContour:false}
+        && Rules.ParseDatabase(source,settings) is {IsTestContour:false} parsed && parsed.SourceKey==sourceKey;
 
     public static (string SourceKey, DateOnly? BackupDate)? ParseBackupName(string filename,string extension=".bak")
     {
@@ -97,7 +97,7 @@ public static class WorkflowRules
     }
 
     private static string? ParseSource(string input) =>
-        input.Length is >= 1 and <= 64 ? Rules.ParseDatabase(input + "_dev_owner")?.SourceKey : null;
+        input.Length is >= 1 and <= 64 && Rules.IsNameKey(input) ? input.ToLowerInvariant() : null;
 
     public static string Source(string? input) => ParseSource(input?.Trim() ?? "")
         ?? throw new InputException("Тип базы: латинские буквы, цифры и подчёркивание.");
@@ -132,8 +132,11 @@ public static class WorkflowRules
     public static bool CanRead(WorkflowJob job,AppUser user)
     {
         if(user.IsAdmin)return true;
+        if(job.Request.Creation is { } creation)
+            return string.Equals(creation.Owner,user.Name,StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(job.Actor,user.Name,StringComparison.OrdinalIgnoreCase);
         if(job.Kind!="refresh")return false;
-        var target=job.Target is null?null:Rules.ParseDatabase(job.Target);
+        var target=job.Target is null?null:Rules.ParseDatabase(job.Target,job.Request.Settings);
         if(target is {IsTestContour:true})return Rules.CanAccessDatabase(target,user);
         return job.Actor==user.Name || Rules.CanAccessDatabase(target,user);
     }
