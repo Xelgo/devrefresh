@@ -90,6 +90,56 @@ test('refresh defaults to Shrink when available and displays both archive dates'
   assert.match(dialog.innerHTML,/Shrink-копия \/ недоступна/);
 });
 
+test('only admins get a delete button for Dev databases and it cannot submit the restore form',()=>{
+  const {ctx}=fixture([]);
+  ctx.state.session={user:{isAdmin:false}};
+  const button=()=>vm.runInContext('deleteDatabaseButton({name:"bp_dev_alice"})',ctx);
+  assert.equal(button(),'');
+  ctx.state.session.user.isAdmin=true;
+  assert.match(button(),/type="button".*data-delete-database="bp_dev_alice">Удалить/);
+  assert.equal(vm.runInContext('deleteDatabaseButton({name:"bp_tk",isTestContour:true})',ctx),'');
+});
+
+test('delete requires a live preview and the exact pasted name, and sends one confirmation',async()=>{
+  const {ctx}=fixture([]);
+  ctx.state.session={user:{isAdmin:true}};
+  const field={value:''},submit={disabled:true};
+  const form={isConnected:true,elements:{confirmation:field},querySelector:()=>submit};
+  const dialog={querySelector:()=>form,showModal(){this.open=true},close(){this.open=false}};
+  ctx.document.querySelector=()=>dialog;
+  ctx.result=ctx.toast=()=>{};
+  ctx.busy=async(_,work)=>work();
+  let prepared;
+  const requests=[];
+  ctx.api=async(url,options)=>{
+    requests.push([url,JSON.parse(options.body)]);
+    if(url.endsWith('/prepare'))return new Promise(resolve=>{prepared=resolve});
+  };
+  const open=vm.runInContext('openDeleteDatabaseDialog("bp_dev_alice")',ctx);
+  assert.match(dialog.innerHTML,/Вы точно хотите удалить базу\?/);
+  const enter=value=>{field.value=value;field.oninput()};
+  const send=()=>form.onsubmit({preventDefault(){}});
+  enter('bp_dev_alice');
+  assert.equal(submit.disabled,true);
+  await send();
+  prepared({ticket:'ticket',server:'DEV'});
+  await open;
+  for(const input of ['','bp_dev_ALICE','bp_dev_bob','bp_dev_alice ']){
+    enter(input);
+    assert.equal(submit.disabled,true);
+    await send();
+  }
+  assert.equal(requests.length,1);
+  enter('bp_dev_alice');
+  assert.equal(submit.disabled,false);
+  await Promise.all([send(),send()]);
+  assert.equal(dialog.open,false);
+  assert.deepEqual(requests,[
+    ['/api/admin/databases/delete/prepare',{database:'bp_dev_alice'}],
+    ['/api/admin/databases/delete/confirm',{database:'bp_dev_alice',confirmation:'bp_dev_alice',ticket:'ticket'}]
+  ]);
+});
+
 test('only the second dialog can submit the replacement and approve ending target connections',async()=>{
   const {ctx,events}=fixture([]);
   ctx.state.page='databases';

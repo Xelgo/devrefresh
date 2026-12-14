@@ -203,6 +203,9 @@ dialog.wide{max-width:1120px}
 .detail-row span:first-child{color:var(--muted)}
 .dialog-options{display:grid;gap:15px;margin:25px 0}
 .dialog-actions{display:flex;justify-content:flex-end;gap:12px;flex-wrap:wrap;margin-top:25px}
+.dialog-actions .delete-database{margin-right:auto;color:#ad221e;border-color:#e6b2af}
+.dialog-actions .delete-database:hover:not(:disabled){background:#fff1ef;border-color:#ad221e}
+#delete-database-dialog .mono,#delete-database-dialog .form-result{overflow-wrap:anywhere}
 .footer-note{color:var(--muted);font-size:11px;line-height:1.7;margin-top:26px}
 .analysis-controls{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap}
 .reduction-tabs{margin-bottom:18px}

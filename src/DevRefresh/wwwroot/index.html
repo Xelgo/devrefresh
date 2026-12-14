@@ -6,18 +6,19 @@
   <meta name="description" content="Сервис актуализации баз разработки 1С">
   <meta name="theme-color" content="#0a1e23">
   <title>DevRefresh</title>
-  <link rel="stylesheet" href="/styles.css?v=0.2.57">
-  <script src="/dashboard.js?v=0.2.67" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=0.2.68">
+  <script src="/dashboard.js?v=0.2.68" defer></script>
   <script src="/dev-create.js?v=0.2.66" defer></script>
-  <script src="/app.js?v=0.2.67" defer></script>
+  <script src="/app.js?v=0.2.68" defer></script>
   <script src="/mcp.js?v=0.2.65" defer></script>
-  <script src="/workflow.js?v=0.2.65" defer></script>
+  <script src="/workflow.js?v=0.2.68" defer></script>
   <script src="/dev-analysis.js?v=0.2.53" defer></script>
 </head>
 <body>
   <div id="app"><div class="loading">Подключаемся к DevRefresh…</div></div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <dialog id="database-dialog" aria-labelledby="dialog-title"></dialog>
+  <dialog id="delete-database-dialog" aria-labelledby="delete-database-title"></dialog>
   <dialog id="refresh-confirmation" aria-labelledby="refresh-confirmation-title">
     <h2 id="refresh-confirmation-title">Подтверждение актуализации</h2>
     <p id="refresh-confirmation-target"></p>

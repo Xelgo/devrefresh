@@ -122,6 +122,9 @@ builder.Services.AddSingleton<DevDatabaseAnalysis>();
 builder.Services.AddSingleton<ReductionExecutor>();
 builder.Services.AddSingleton<WorkflowService>();
 builder.Services.AddSingleton<DevRas>();
+builder.Services.AddSingleton<IDevRasDeletion>(services=>services.GetRequiredService<DevRas>());
+builder.Services.AddSingleton<IDevDeletionBackend,DevDeletionBackend>();
+builder.Services.AddSingleton<DevDeletion>();
 builder.Services.AddSingleton<IDevRasInventory>(services=>services.GetRequiredService<DevRas>());
 builder.Services.AddSingleton<IDevDirectory,WindowsDevDirectory>();
 builder.Services.AddSingleton<DevCreation>();
@@ -410,6 +413,7 @@ foreach (var route in new[] { "/", "/login", "/setup", "/connections" })
 
 app.MapWorkflow();
 app.MapDevCreation();
+app.MapDevDeletion();
 app.MapMcpFeature();
 await app.InitializeMcp();
 

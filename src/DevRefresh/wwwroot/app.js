@@ -195,15 +195,16 @@ function renderDatabaseInventory() {
 async function loadDatabases() {
   const button = document.querySelector('[data-action="refresh"]');
   if (button.disabled) return;
+  const previous = state.databases;
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
   try {
     const current = await api("/api/databases");
-    if (!button.isConnected || JSON.stringify(current) === JSON.stringify(state.databases)) return;
+    if (!button.isConnected || state.databases !== previous || JSON.stringify(current) === JSON.stringify(previous)) return;
     state.databases = current;
     state.databaseError = null;
   } catch (error) {
-    if (!button.isConnected) return;
+    if (!button.isConnected || state.databases !== previous) return;
     if (state.databases) return toast(`Не удалось обновить список. Показаны прежние данные. ${error.message}`);
     state.databaseError = error.message;
   } finally {

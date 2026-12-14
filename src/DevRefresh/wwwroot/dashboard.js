@@ -151,8 +151,9 @@ function rememberDashboardJob(job) {
 
 async function refreshDashboardDatabaseStates(generation, signal,created=false) {
   try {
+    const previous = state.databases;
     const current = await api("/api/databases", { signal });
-    if (generation !== dashboard.generation || state.page !== "databases" || !state.databases) return;
+    if (generation !== dashboard.generation || state.page !== "databases" || !state.databases || previous !== state.databases) return;
     const lookup = new Map((current.databases || []).map(row => [row.name.toLowerCase(), row]));
     if (created && (current.databases || []).some(row => !state.databases.databases.some(old => old.name.toLowerCase() === row.name.toLowerCase()))) {
       state.databases = current;

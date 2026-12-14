@@ -130,6 +130,13 @@ test('refresh keeps the current screen while pending, unchanged or failed and ig
   await late;
   assert.equal(renders,1);
   assert.equal(vm.runInContext('state.databases.databases[0].name',ctx),'new');
+  button.isConnected=true;
+  const beforeDelete=load();
+  vm.runInContext('state.databases={databases:[]}',ctx);
+  reply({databases:[{name:'new'}]});
+  await beforeDelete;
+  assert.equal(vm.runInContext('state.databases.databases.length',ctx),0);
+  assert.equal(renders,1);
 });
 
 test('database list identifies shared test contour and keeps developer owner labels',()=>{

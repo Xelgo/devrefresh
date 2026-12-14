@@ -21,7 +21,13 @@ public interface IDevRasInventory
     Task<DevRasBase[]> Databases(SqlSettings sql,DevRasSettings ras,CancellationToken token);
 }
 
-public sealed class DevRas(SettingsService settingsService,IDataProtectionProvider protection,IbcmdProcessRunner processes) : IDevRasInventory
+internal interface IDevRasDeletion : IDevRasInventory
+{
+    Task<bool> PointsTo(SqlSettings sql,DevRasSettings ras,Guid id,string database,CancellationToken token,bool requireExactTarget);
+    Task Drop(SqlSettings sql,DevRasSettings ras,Guid id,bool dropSql,CancellationToken token);
+}
+
+public sealed class DevRas(SettingsService settingsService,IDataProtectionProvider protection,IbcmdProcessRunner processes) : IDevRasDeletion
 {
     private IDataProtector Protector => protection.CreateProtector("DevRefresh.RasPassword.v1");
     public static object Public(DevRasSettings? ras) => new
@@ -100,11 +106,13 @@ public sealed class DevRas(SettingsService settingsService,IDataProtectionProvid
         await Info(sql,ras,command,token);
     }
 
-    public async Task<bool> PointsTo(SqlSettings sql,DevRasSettings ras,Guid id,string database,CancellationToken token)
+    public async Task<bool> PointsTo(SqlSettings sql,DevRasSettings ras,Guid id,string database,CancellationToken token,bool requireExactTarget=false)
     {
         var record=Parse(await Info(sql,ras,["info",$"--infobase={id}"],token),"infobase").SingleOrDefault();
         return record is not null && string.Equals(record.GetValueOrDefault("db-server"),sql.Server,StringComparison.OrdinalIgnoreCase)
-            && string.Equals(record.GetValueOrDefault("db-name"),database,StringComparison.OrdinalIgnoreCase);
+            && string.Equals(record.GetValueOrDefault("db-name"),database,requireExactTarget ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)
+            && (!requireExactTarget || (Guid.Parse(record["infobase"])==id && record.GetValueOrDefault("name")==database
+                && string.Equals(record.GetValueOrDefault("dbms"),"MSSQLServer",StringComparison.OrdinalIgnoreCase)));
     }
 
     private Task<string> Info(SqlSettings sql,DevRasSettings ras,string[] command,CancellationToken token,string? secret=null)

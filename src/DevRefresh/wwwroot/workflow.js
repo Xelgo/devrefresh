@@ -333,13 +333,79 @@ function ibcmdCleanupMarkup(result) {
     : `<div class="notice"><p>База восстановлена, но временные файлы IBCMD удалить не удалось. Подробности — в журнале сервера.</p></div>`;
 }
 
+function deleteDatabaseButton(row) {
+  if (!state.session?.user?.isAdmin || row.isTestContour) return "";
+  return `<button type="button" class="button delete-database" data-delete-database="${esc(row.name)}">Удалить</button>`;
+}
+
+async function openDeleteDatabaseDialog(database) {
+  if (!state.session?.user?.isAdmin) return;
+  const dialog = document.querySelector("#delete-database-dialog");
+  dialog.innerHTML = `<form id="delete-database-form">
+    <h2 id="delete-database-title">Вы точно хотите удалить базу?</h2>
+    <p class="mono">${esc(database)}</p>
+    <div class="notice error"><p>Регистрация ИБ в кластере 1С и сама база на SQL Server будут удалены. Отменить это действие нельзя.</p></div>
+    <div class="field">
+      <label for="delete-database-name">Введите или вставьте точное имя ИБ с учётом регистра</label>
+      <input id="delete-database-name" name="confirmation" class="mono" autocomplete="off" spellcheck="false" required autofocus>
+    </div>
+    <div class="form-result" role="status">Проверяем регистрацию 1С и базу SQL…</div>
+    <div class="dialog-actions">
+      <button class="button" type="button" data-close="delete-database-dialog">Отмена</button>
+      <button class="button primary" type="submit" disabled>Удалить базу</button>
+    </div>
+  </form>`;
+  const form = dialog.querySelector("form");
+  const field = form.elements.confirmation;
+  const submit = form.querySelector('[type="submit"]');
+  let ticket = null;
+  const sync = () => { submit.disabled = !ticket || field.value !== database; };
+  field.oninput = sync;
+  dialog.oncancel = event => { if (form.getAttribute("aria-busy") === "true") event.preventDefault(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!dialog.open || !form.isConnected || !ticket || field.value !== database || submit.disabled) return;
+    const request = { database, confirmation: field.value, ticket };
+    ticket = null;
+    field.readOnly = true;
+    result(form, "Удаляем базу и проверяем результат…");
+    await busy(form, async () => {
+      await api("/api/admin/databases/delete/confirm", { method: "POST", body: JSON.stringify(request) });
+      dialog.close();
+      document.querySelector("#database-dialog").close();
+      toast(`База ${database} удалена из кластера 1С и SQL Server.`);
+      if (state.page === "databases") {
+        state.databases = { ...state.databases, databases: state.databases.databases.filter(row => row.name !== database) };
+        renderDatabaseInventory();
+        await loadDatabases();
+      }
+    });
+    if (dialog.open) {
+      sync();
+      form.querySelector("[data-close]").textContent = "Закрыть";
+    }
+  };
+  dialog.showModal();
+  try {
+    const preview = await api("/api/admin/databases/delete/prepare", { method: "POST", body: JSON.stringify({ database }) });
+    if (!dialog.open || !form.isConnected) return;
+    ticket = preview.ticket;
+    result(form, `SQL Server — ${preview.server}. Подтверждение действует 5 минут.`);
+    sync();
+  } catch (error) {
+    if (dialog.open && form.isConnected) result(form, error.message, true);
+  }
+}
+
 async function openRefreshDialog(row) {
   const dialog = document.querySelector("#database-dialog");
   dialog.classList.add("wide");
   dialog.innerHTML = `<h2 id="dialog-title">${esc(row.name)}</h2><p>Проверяем параметры актуализации…</p>`;
   dialog.showModal();
+  const heading = dialog.querySelector("#dialog-title");
   try {
     const options = await api(`/api/refresh/options?database=${encodeURIComponent(row.name)}`);
+    if (dialog.querySelector("#dialog-title") !== heading) return;
     const sources = options.copySources || [];
     const shrink = options.shrinkBackup;
     const defaultSource = preferredRefreshSource(options);
@@ -368,9 +434,13 @@ async function openRefreshDialog(row) {
           <small id="refresh-schedule-help">Часовой пояс браузера — ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}. Архив выбирается при запуске задания.</small>
         </div>
       </div>
-      <div class="form-result" role="status"></div><div class="dialog-actions actions"><button type="button" class="button" data-close="database-dialog">Отмена</button><button id="refresh-submit" class="button primary" type="submit">Восстановить базу</button></div></form>`;
+      <div class="form-result" role="status"></div><div class="dialog-actions actions">${deleteDatabaseButton(row)}<button type="button" class="button" data-close="database-dialog">Отмена</button><button id="refresh-submit" class="button primary" type="submit">Восстановить базу</button></div></form>`;
     syncRefreshSource(dialog.querySelector("#refresh-form"));
-  } catch (error) { dialog.innerHTML = `<h2 id="dialog-title">Не удалось подготовить запуск</h2><p class="error-inline">${esc(error.message)}</p><button class="button" data-close="database-dialog">Закрыть</button>`; }
+  } catch (error) {
+    if (dialog.querySelector("#dialog-title") !== heading) return;
+    dialog.innerHTML = `<h2 id="dialog-title" class="mono">${esc(row.name)}</h2><p class="error-inline">${esc(error.message)}</p>
+      <div class="dialog-actions">${deleteDatabaseButton(row)}<button class="button" data-close="database-dialog">Закрыть</button></div>`;
+  }
 }
 
 function refreshArchiveSize(bytes) {
@@ -522,6 +592,7 @@ document.addEventListener("click", async event => {
         toast(`Соответствие для ${targetType} удалено`);
       } finally { button.disabled = false; }
     }
+    if (button.dataset.deleteDatabase) await openDeleteDatabaseDialog(button.dataset.deleteDatabase);
     if (button.dataset.close) document.getElementById(button.dataset.close).close();
     if (button.dataset.jobId) await openJob(button.dataset.jobId);
     if (button.dataset.action === "open-analysis") await openAnalysis(document.querySelector("#analysis-existing").value);

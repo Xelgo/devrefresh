@@ -99,6 +99,9 @@ public sealed partial class Store
         var id=Guid.NewGuid().ToString("N");var at=now.ToString("O");
         var scheduledUtc = scheduledAt?.ToUniversalTime().ToString("O");
         using var db=Open();using var tx=db.BeginTransaction(deferred:false);using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        if((target is not null && deletingDatabases.ContainsKey(target)) ||
+            (request.SourceDatabase is not null && deletingDatabases.ContainsKey(request.SourceDatabase)))
+            throw new InputException("База удаляется. Обновите список баз.");
         var plansTable=request.Creation is null ? "mcp_restore_plans" : "dev_create_plans";
         if(mcp is not null)
         {
