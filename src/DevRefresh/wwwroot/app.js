@@ -111,34 +111,106 @@ function heading(eyebrow, title, subtitle, action = "") {
 }
 
 function databasePage() {
+  const user = state.session.user;
+  const canFilter = user.kind === "domain" && (user.isAdmin || user.canRefreshTestContour);
+  state.databases = null;
+  state.databaseError = null;
+  document.querySelector("#content").innerHTML = `
+    ${heading("Рабочее пространство", state.session.user.isAdmin ? "Базы разработки" : "Мои базы", "Доступные базы и резервные копии для вашего окружения.", '<div class="form-actions"><button class="button" data-action="refresh">↻ &nbsp; Обновить</button><button class="button primary" data-dev-create>Создать новую дев базу</button></div>')}
+    <div class="stats" id="database-stats"></div>
+    <div id="dashboard-jobs" hidden></div>
+    <div id="database-notices"></div>
+    <section class="card">
+      <div class="card-header">
+        <div><h2>Базы и резервные копии</h2><p>${user.isAdmin ? "Администратору доступны все базы, соответствующие правилу имён." : `Владелец: ${esc(user.ownerKey ?? "не определён — требуется сопоставление учётной записи")}`}</p></div>
+        <div class="actions">
+          ${canFilter ? '<label class="checkbox"><input type="checkbox" id="database-mine" checked>Мои базы</label>' : ""}
+          <input id="database-search" class="search" aria-label="Поиск базы" placeholder="Найти базу…">
+        </div>
+      </div>
+      <div id="database-results"></div>
+    </section>
+    <div class="notice neutral"><span class="symbol" aria-hidden="true">↻</span><p>Восстановление выполняется в фоне. При сокращении можно разово отключить таблицы и изменить даты, сохранив административный профиль.</p></div>`;
+  renderDatabaseInventory();
+}
+
+function databaseRow(row, index) {
+  const file = row.backup || row.dtBackup;
+  return `<tr data-database="${esc(row.name.toLowerCase())}"><td><div class="database-name"><strong class="mono">${esc(row.name)}</strong><span class="database-size" data-database-size="${esc(row.name.toLowerCase())}" title="Размер файлов данных и журнала SQL, включая свободное место внутри файлов">${databaseSizeLabel(row)}</span></div><small>${row.isTestContour ? "Тестовый контур" : esc(row.ownerKey)}</small></td>
+    <td class="mono">${esc(row.sourceKey)}</td>
+    <td>${file ? `${esc(file.name)}<small>${row.backup ? "" : ".dt / IBCMD · "}Изменён ${formatDate(file.modifiedAt)} · ${formatSize(file.size)}</small>` : `<span class="muted">Файл не найден</span>${row.backupSourceKey && row.backupSourceKey !== row.sourceKey ? `<small>Источник: ${esc(row.backupSourceKey)}</small>` : ""}`}</td>
+    <td class="database-task-cell"><span data-database-state="${esc(row.name.toLowerCase())}" class="badge ${row.state === "ONLINE" ? "" : "amber"}">${esc(row.state)}</span><div data-database-job="${esc(row.name.toLowerCase())}" hidden></div></td>
+    <td><button class="button" data-inspect="${index}">Подробнее →</button></td></tr>`;
+}
+
+function databaseResults(data, rows) {
+  if (!data) return state.databaseError
+    ? '<div class="empty"><h3>Список баз недоступен</h3><p>После проверки подключения обновите список.</p></div>'
+    : '<div class="empty"><p>Получаем список баз…</p></div>';
+  if (!data.configured) return `<div class="empty"><div class="empty-icon" aria-hidden="true">⚙</div><h3>Подключите Dev SQL Server</h3><p>${state.session.user.isAdmin ? "Укажите сервер, способ подключения и каталоги резервных копий. После сохранения здесь появятся базы разработки." : "Администратор ещё не настроил подключение к серверу баз."}</p>${state.session.user.isAdmin ? '<button class="button primary" data-page="settings">Настроить подключение →</button>' : ""}</div>`;
+  if (!rows.length) return '<div class="empty"><h3>Доступные базы не найдены</h3><p>Проверьте наличие своей Dev-базы или права на базы тестового контура.</p></div>';
+  return `<div class="table-wrap"><table><thead><tr><th>База / владелец</th><th>Тип</th><th>Резервный файл</th><th>Состояние</th><th></th></tr></thead>
+      <tbody>${rows.map(databaseRow).join("")}</tbody></table></div>
+    <div class="empty" id="database-no-matches" hidden></div>
+    <div class="table-footer"><span id="database-count"></span> · время отображается в часовом поясе браузера</div>`;
+}
+
+function applyDatabaseFilters() {
+  const rows = state.databases?.databases;
+  if (!rows?.length) return;
+  const mine = document.querySelector("#database-mine")?.checked;
+  const query = document.querySelector("#database-search").value.trim().toLowerCase();
+  let shown = 0;
+  document.querySelectorAll("tr[data-database]").forEach((tr, index) => {
+    tr.hidden = (mine && !rows[index].isMine) || !tr.dataset.database.includes(query);
+    if (!tr.hidden) shown++;
+  });
+  const empty = document.querySelector("#database-no-matches");
+  empty.hidden = shown > 0;
+  if (!shown) empty.textContent = query ? "По этому запросу баз не найдено. Измените поиск или фильтр."
+    : "Своих баз пока нет. Снимите флажок «Мои базы», чтобы увидеть все доступные базы.";
+  document.querySelector("#database-count").textContent = `Показано баз: ${shown} из ${rows.length}`;
+}
+
+function renderDatabaseInventory() {
   const data = state.databases;
   const rows = data?.databases ?? [];
   const readyCount = rows.filter(row => row.backup).length;
   const configured = data?.configured;
-  document.querySelector("#content").innerHTML = `
-    ${heading("Рабочее пространство", state.session.user.isAdmin ? "Базы разработки" : "Мои базы", "Доступные базы и резервные копии для вашего окружения.", '<div class="form-actions"><button class="button" data-action="refresh">↻ &nbsp; Обновить</button><button class="button primary" data-dev-create>Создать новую дев базу</button></div>')}
-    <div class="stats">
+  document.querySelector("#database-stats").innerHTML = `
       <div class="stat"><div class="stat-label">Доступные базы</div><div class="stat-value">${data ? rows.length : "—"}</div><div class="stat-note">${state.session.user.isAdmin ? "На настроенном Dev SQL Server" : "По вашей доменной учётной записи"}</div></div>
       <div class="stat"><div class="stat-label">Найдены резервные файлы</div><div class="stat-value">${data ? readyCount : "—"}</div><div class="stat-note">Для доступных типов баз</div></div>
-      <div class="stat"><div class="stat-label">Подключение к SQL Server</div><div class="stat-value">${state.databaseError ? "Ошибка" : configured ? "Доступно" : data ? "Не задано" : "Проверка"}</div><div class="stat-note">${configured ? "Список получен с сервера" : "Настраивается администратором"}</div></div>
-    </div>
-    <div id="dashboard-jobs" hidden></div>
+      <div class="stat"><div class="stat-label">Подключение к SQL Server</div><div class="stat-value">${state.databaseError ? "Ошибка" : configured ? "Доступно" : data ? "Не задано" : "Проверка"}</div><div class="stat-note">${configured ? "Список получен с сервера" : "Настраивается администратором"}</div></div>`;
+  document.querySelector("#database-notices").innerHTML = `
     ${state.databaseError ? `<div class="notice error"><span class="symbol" aria-hidden="true">!</span><p>${esc(state.databaseError)}</p></div>` : ""}
-    ${data?.backupError ? `<div class="notice"><span class="symbol" aria-hidden="true">!</span><p>${esc(data.backupError)}</p></div>` : ""}
-    <section class="card"><div class="card-header"><div><h2>Базы и резервные копии</h2><p>${state.session.user.isAdmin ? "Администратору доступны все базы, соответствующие правилу имён." : `Владелец: ${esc(state.session.user.ownerKey ?? "не определён — требуется сопоставление учётной записи")}`}</p></div>${rows.length ? '<input id="database-search" class="search" aria-label="Поиск базы" placeholder="Найти базу…">' : '<span class="badge gray">Dev SQL Server</span>'}</div>
-    ${!data && !state.databaseError ? '<div class="empty"><p>Получаем список баз…</p></div>' : !configured && !state.databaseError ? `<div class="empty"><div class="empty-icon" aria-hidden="true">⚙</div><h3>Подключите Dev SQL Server</h3><p>${state.session.user.isAdmin ? "Укажите сервер, способ подключения и каталоги резервных копий. После сохранения здесь появятся базы разработки." : "Администратор ещё не настроил подключение к серверу баз."}</p>${state.session.user.isAdmin ? '<button class="button primary" data-page="settings">Настроить подключение →</button>' : ""}</div>` : !rows.length ? `<div class="empty"><div class="empty-icon" aria-hidden="true">▤</div><h3>${state.databaseError ? "Список баз недоступен" : "Доступные базы не найдены"}</h3><p>${state.databaseError ? "После проверки подключения обновите список." : "Проверьте наличие своей Dev-базы или права на базы тестового контура, например uho_ke_tk."}</p></div>` : `<div class="table-wrap"><table><thead><tr><th>База / владелец</th><th>Тип</th><th>Резервный файл</th><th>Состояние</th><th></th></tr></thead><tbody>${rows.map((row, index) => `<tr data-database="${esc(row.name.toLowerCase())}"><td><div class="database-name"><strong class="mono">${esc(row.name)}</strong><span class="database-size" data-database-size="${esc(row.name.toLowerCase())}" title="Размер файлов данных и журнала SQL, включая свободное место внутри файлов">${databaseSizeLabel(row)}</span></div><small>${row.isTestContour ? "Тестовый контур" : esc(row.ownerKey)}</small></td><td class="mono">${esc(row.sourceKey)}</td><td>${(row.backup || row.dtBackup) ? `${esc((row.backup || row.dtBackup).name)}<small>${row.backup ? "" : ".dt / IBCMD · "}Изменён ${formatDate((row.backup || row.dtBackup).modifiedAt)} · ${formatSize((row.backup || row.dtBackup).size)}</small>` : `<span class="muted">Файл не найден</span>${row.backupSourceKey && row.backupSourceKey !== row.sourceKey ? `<small>Источник: ${esc(row.backupSourceKey)}</small>` : ""}`}</td><td class="database-task-cell"><span data-database-state="${esc(row.name.toLowerCase())}" class="badge ${row.state === "ONLINE" ? "" : "amber"}">${esc(row.state)}</span><div data-database-job="${esc(row.name.toLowerCase())}" hidden></div></td><td><button class="button" data-inspect="${index}">Подробнее →</button></td></tr>`).join("")}</tbody></table></div><div class="table-footer">${rows.length} баз · время отображается в часовом поясе браузера</div>`}
-    </section>
-    <div class="notice neutral"><span class="symbol" aria-hidden="true">↻</span><p>Восстановление выполняется в фоне. При сокращении можно разово отключить таблицы и изменить даты, сохранив административный профиль.</p></div>`;
+    ${data?.backupError ? `<div class="notice"><span class="symbol" aria-hidden="true">!</span><p>${esc(data.backupError)}</p></div>` : ""}`;
+  const results = document.querySelector("#database-results");
+  const scrollLeft = results.querySelector(".table-wrap")?.scrollLeft;
+  results.innerHTML = databaseResults(data, rows);
+  if (scrollLeft) results.querySelector(".table-wrap")?.scrollTo(scrollLeft, 0);
+  applyDatabaseFilters();
   renderDashboardJobs();
 }
 
 async function loadDatabases() {
-  state.databases = null;
-  state.databaseError = null;
-  databasePage();
-  try { state.databases = await api("/api/databases"); }
-  catch (error) { state.databaseError = error.message; }
-  if (state.page === "databases") databasePage();
+  const button = document.querySelector('[data-action="refresh"]');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  try {
+    const current = await api("/api/databases");
+    if (!button.isConnected || JSON.stringify(current) === JSON.stringify(state.databases)) return;
+    state.databases = current;
+    state.databaseError = null;
+  } catch (error) {
+    if (!button.isConnected) return;
+    if (state.databases) return toast(`Не удалось обновить список. Показаны прежние данные. ${error.message}`);
+    state.databaseError = error.message;
+  } finally {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+  }
+  renderDatabaseInventory();
 }
 
 const restoreFormatLabels = {bak:".bak (Full / Shrink)",dt:".dt / IBCMD"};
@@ -333,7 +405,7 @@ async function navigate(page) {
   if (typeof loadJobs === "function") clearTimeout(loadJobs.timer);
   state.page = page;
   shell();
-  if (page === "databases") { const loading = loadDatabases();startDashboardJobs();return loading; }
+  if (page === "databases") { databasePage();const loading = loadDatabases();startDashboardJobs();return loading; }
   if (page === "reduction") return loadReduction();
   if (page === "jobs") return loadJobs();
   if (page === "connections") return loadMcpConnections();
@@ -458,6 +530,7 @@ document.addEventListener("click", async event => {
   } catch (error) { toast(error.message); }
 });
 document.addEventListener("change", event => {
+  if (event.target.id === "database-mine") applyDatabaseFilters();
   if (event.target.id === "pipeline-rewrite-domain") event.target.form.elements.targetDomain.required=event.target.checked;
   if (event.target.id === "authentication") updateAuthenticationFields();
   if (event.target.id === "windows-enabled") {
@@ -467,9 +540,7 @@ document.addEventListener("change", event => {
   }
 });
 document.addEventListener("input", event => {
-  if (event.target.id !== "database-search") return;
-  const query = event.target.value.toLowerCase().trim();
-  document.querySelectorAll("tr[data-database]").forEach(row => { row.hidden = !row.dataset.database.includes(query); });
+  if (event.target.id === "database-search") applyDatabaseFilters();
 });
 
 async function start() {

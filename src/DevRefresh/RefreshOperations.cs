@@ -19,8 +19,9 @@ public sealed class RefreshOperations(Store store, ISqlGateway gateway, Workflow
         var databases = await gateway.List(settings, token);
         var allowed = configuration.GetSection("TestContour:AllowedTargets").Get<string[]>();
         var managed=store.CreationTargets(settings);
-        var visible = databases.Select(x => (Database: x, Parsed: Rules.ParseDatabase(x.Name,settings)))
-            .Where(x => WorkflowEndpoints.CanUseDatabase(x.Parsed,user,managed.GetValueOrDefault(x.Database.Name)) &&
+        var personal = user with { IsAdmin = false, CanRefreshTestContour = false };
+        var visible = databases.Select(x => (Database: x, Parsed: Rules.ParseDatabase(x.Name,settings), Creation: managed.GetValueOrDefault(x.Name)))
+            .Where(x => WorkflowEndpoints.CanUseDatabase(x.Parsed,user,x.Creation) &&
                 (allowed is not { Length: > 0 } || allowed.Contains(x.Database.Name, StringComparer.OrdinalIgnoreCase)));
         var (backups, error) = BackupCatalog.Scan(settings.BackupDirectory);
         var (dtFiles, _) = DtRestoreConfiguration.Scan(settings);
@@ -29,7 +30,8 @@ public sealed class RefreshOperations(Store store, ISqlGateway gateway, Workflow
         {
             var parsed = x.Parsed!; var type = aliases.GetValueOrDefault(parsed.SourceKey, parsed.SourceKey);
             return new DatabaseEntry(x.Database.Name, parsed.SourceKey, parsed.OwnerKey, x.Database.State,
-                backups.FirstOrDefault(b => b.SourceKey == type), x.Database.SizeBytes, type, parsed.IsTestContour, dtFiles.FirstOrDefault(b => b.SourceKey == type));
+                backups.FirstOrDefault(b => b.SourceKey == type), x.Database.SizeBytes, type, parsed.IsTestContour, dtFiles.FirstOrDefault(b => b.SourceKey == type),
+                user.Kind == "domain" && !parsed.IsTestContour && WorkflowEndpoints.CanUseDatabase(parsed, personal, x.Creation));
         }).ToArray();
         return new { Configured = true, Databases = entries, BackupError = error };
     }

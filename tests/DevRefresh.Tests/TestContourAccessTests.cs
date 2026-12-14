@@ -97,6 +97,8 @@ public sealed class TestContourAccessTests
         Assert.Equal(new[]{"uho_ke_tk","bp_gm_TK","uho_ke_dev_alice"},rows.Select(x=>x!["name"]!.GetValue<string>()));
         var tk=rows[0]!;
         Assert.True(tk["isTestContour"]!.GetValue<bool>());
+        Assert.False(tk["isMine"]!.GetValue<bool>());
+        Assert.True(rows[2]!["isMine"]!.GetValue<bool>());
         Assert.Equal("uho_ke",tk["sourceKey"]!.GetValue<string>());
         Assert.Equal("uho.bak",tk["backup"]!["name"]!.GetValue<string>());
         Assert.False((await alice.GetFromJsonAsync<JsonObject>("/api/session"))!["user"]!["isAdmin"]!.GetValue<bool>());
@@ -105,7 +107,22 @@ public sealed class TestContourAccessTests
         Assert.Equal("uho_ke_dev_mallory",Assert.Single(await Databases(mallory))!["name"]!.GetValue<string>());
         using var anotherDomain=Domain(app,"OTHER\\alice");
         Assert.DoesNotContain(await Databases(anotherDomain),x=>x!["isTestContour"]!.GetValue<bool>());
-        Assert.Equal(4,(await Databases(admin)).Count);
+        var localRows=await Databases(admin);
+        Assert.Equal(4,localRows.Count);
+        Assert.All(localRows,row=>Assert.False(row!["isMine"]!.GetValue<bool>()));
+    }
+
+    [Fact]
+    public async Task DomainAdminCanIdentifyPersonalDatabasesInFullInventory()
+    {
+        using var app=new Factory{SqlGateway=new Gateway()};using var admin=await Prepare(app);
+        Assert.Equal(HttpStatusCode.OK,(await Send(admin,HttpMethod.Put,"/api/admin/security",
+            new SecurityInput(["CORP\\alice"],null))).StatusCode);
+        using var alice=Domain(app,"CORP\\ALICE");
+        var rows=await Databases(alice);
+        Assert.Equal(4,rows.Count);
+        var mine=Assert.Single(rows,row=>row!["isMine"]!.GetValue<bool>());
+        Assert.Equal("uho_ke_dev_alice",mine!["name"]!.GetValue<string>());
     }
 
     [Fact]

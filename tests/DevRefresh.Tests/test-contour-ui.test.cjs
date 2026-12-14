@@ -59,12 +59,85 @@ test('saving and clearing the role includes its list in the security API request
   assert.deepEqual(requests[1].body.testContourOperators,['']);
 });
 
+test('personal filter starts checked for domain admins and test contour operators only',()=>{
+  const {ctx,content}=context();
+  for(const [kind,isAdmin,canRefreshTestContour,expected] of [
+    ['domain',true,false,true],['domain',false,true,true],
+    ['domain',false,false,false],['local',true,false,false]
+  ]) {
+    ctx.user={kind,isAdmin,canRefreshTestContour};
+    vm.runInContext('state.session.user=user; renderDatabaseInventory=()=>{}; databasePage()',ctx);
+    assert.equal(content.innerHTML.includes('id="database-mine" checked>Мои базы'),expected);
+  }
+});
+
+test('personal filter combines with search and preserves original details indices',()=>{
+  const {ctx,listeners}=context();
+  const mine={id:'database-mine',checked:true},search={id:'database-search',value:''};
+  const count={},empty={};
+  const controls={'#database-mine':mine,'#database-search':search,'#database-count':count,'#database-no-matches':empty};
+  const rows=['bp_tk','bp_dev_bob','bp_dev_alice_upd','ut_dev_alice'].map(database=>({dataset:{database}}));
+  ctx.document.querySelector=selector=>controls[selector];
+  ctx.document.querySelectorAll=()=>rows;
+  ctx.data=rows.map((row,i)=>({name:row.dataset.database,isMine:i>=2}));
+  vm.runInContext('state.databases={databases:data};applyDatabaseFilters()',ctx);
+  assert.deepEqual(rows.map(row=>row.hidden),[true,true,false,false]);
+  assert.equal(count.textContent,'Показано баз: 2 из 4');
+  search.value='  BP_ ';
+  listeners.input({target:search});
+  assert.deepEqual(rows.map(row=>row.hidden),[true,true,false,true]);
+  assert.equal(vm.runInContext('openRefreshDialog=row=>row.name;inspectDatabase(2)',ctx),'bp_dev_alice_upd');
+  search.value='tk';
+  listeners.input({target:search});
+  assert.equal(empty.hidden,false);
+  mine.checked=false;
+  listeners.change({target:mine});
+  assert.deepEqual(rows.map(row=>row.hidden),[false,true,true,true]);
+  assert.equal(empty.hidden,true);
+});
+
+test('refresh keeps the current screen while pending, unchanged or failed and ignores late replies',async()=>{
+  const {ctx,content}=context();
+  const button={disabled:false,isConnected:true,setAttribute(){},removeAttribute(){}};
+  ctx.document.querySelector=selector=>selector==='[data-action="refresh"]'?button:content;
+  let reply,requests=0,renders=0,message='';
+  ctx.request=()=>{requests++;return new Promise(resolve=>{reply=resolve})};
+  ctx.render=()=>{renders++};
+  ctx.notify=value=>{message=value};
+  vm.runInContext(`state.databases={databases:[{name:"old"}]};api=request;renderDatabaseInventory=render;toast=notify`,ctx);
+  const load=()=>vm.runInContext('loadDatabases()',ctx);
+  const pending=load();
+  await load();
+  assert.equal(requests,1);
+  assert.equal(button.disabled,true);
+  assert.equal(renders,0);
+  assert.equal(vm.runInContext('state.databases.databases[0].name',ctx),'old');
+  reply({databases:[{name:'old'}]});
+  await pending;
+  assert.equal(renders,0);
+  assert.equal(button.disabled,false);
+  const changed=load();
+  reply({databases:[{name:'new'}]});
+  await changed;
+  assert.equal(renders,1);
+  vm.runInContext('api=async()=>{throw new Error("offline")}',ctx);
+  await load();
+  assert.match(message,/offline/);
+  vm.runInContext('api=request',ctx);
+  const late=load();
+  button.isConnected=false;
+  reply({databases:[]});
+  await late;
+  assert.equal(renders,1);
+  assert.equal(vm.runInContext('state.databases.databases[0].name',ctx),'new');
+});
+
 test('database list identifies shared test contour and keeps developer owner labels',()=>{
   const {ctx,content}=context();
   vm.runInContext(`state.databases={configured:true,databases:[
     {name:'uho_ke_tk',sourceKey:'uho_ke',ownerKey:'',state:'ONLINE',isTestContour:true},
     {name:'uho_ke_dev_alice',sourceKey:'uho_ke',ownerKey:'alice',state:'ONLINE',isTestContour:false}]};
-    databasePage()`,ctx);
+    document.querySelector('#content').innerHTML=databaseResults(state.databases,state.databases.databases)`,ctx);
   assert.match(content.innerHTML,/uho_ke_tk/);
   assert.match(content.innerHTML,/<small>Тестовый контур<\/small>/);
   assert.match(content.innerHTML,/<small>alice<\/small>/);
@@ -86,7 +159,8 @@ test('settings exposes DT catalogs, IBCMD location, credentials, timeout and a h
 test('database list displays a DT archive when no BAK is available',()=>{
   const {ctx,content}=context();
   vm.runInContext(`state.databases={configured:true,databases:[{name:'uho_ke_tk',sourceKey:'uho_ke',ownerKey:'',
-    state:'ONLINE',isTestContour:true,dtBackup:{name:'uho_ke.dt',modifiedAt:'2026-11-18T12:00:00Z',size:123}}]};databasePage()`,ctx);
+    state:'ONLINE',isTestContour:true,dtBackup:{name:'uho_ke.dt',modifiedAt:'2026-11-18T12:00:00Z',size:123}}]};
+    document.querySelector('#content').innerHTML=databaseResults(state.databases,state.databases.databases)`,ctx);
   assert.match(content.innerHTML,/uho_ke\.dt/);assert.match(content.innerHTML,/\.dt \/ IBCMD/);
   assert.doesNotMatch(content.innerHTML,/Файл не найден/);
 });

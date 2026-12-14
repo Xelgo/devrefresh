@@ -156,7 +156,7 @@ async function refreshDashboardDatabaseStates(generation, signal,created=false) 
     const lookup = new Map((current.databases || []).map(row => [row.name.toLowerCase(), row]));
     if (created && (current.databases || []).some(row => !state.databases.databases.some(old => old.name.toLowerCase() === row.name.toLowerCase()))) {
       state.databases = current;
-      databasePage();
+      renderDatabaseInventory();
       return;
     }
     for (const row of state.databases.databases || []) {
