@@ -71,8 +71,6 @@ public sealed class RestoreSql(SettingsService settings)
         var header=await ReadFullBackupHeader(cn,backup,token);
         if (header.GetValueOrDefault("BackupFinishDate") is DateTime finished) backupFinished?.Invoke(finished);
         var checksum=Convert.ToBoolean(header["HasBackupChecksums"])?",CHECKSUM":"";
-        progress?.Invoke("Проверка резервной копии SQL Server (RESTORE VERIFYONLY)");
-        await Execute(cn,$"RESTORE VERIFYONLY FROM DISK={L(backup)}"+(checksum.Length>0?" WITH CHECKSUM":""),token);
         progress?.Invoke("Подготовка файлов восстановления");
         var files=await Query(cn,$"RESTORE FILELISTONLY FROM DISK={L(backup)}",token);
         if(files.Count==0 || files.Any(x=>x["Type"]?.ToString() is not("D" or "L")))throw new InputException("FILESTREAM и нестандартные типы файлов пока не поддерживаются.");

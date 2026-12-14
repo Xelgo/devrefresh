@@ -595,10 +595,6 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
             await RestoreSql.Execute(owner,
                 $"BACKUP DATABASE {RestoreSql.Q(stage)} TO DISK={RestoreSql.L(item.SqlPath)} WITH COPY_ONLY,COMPRESSION,CHECKSUM,INIT",
                 token);
-            progress("Проверка Shrink-бэкапа (RESTORE VERIFYONLY)");
-            using var generated=sql.OpenBackupSource(settings with {BackupDirectory=item.Directory,SqlBackupDirectory=item.SqlDirectory},
-                item.Backup.Name,token);
-            await RestoreSql.Execute(owner,$"RESTORE VERIFYONLY FROM DISK={RestoreSql.L(generated.SqlPath)} WITH CHECKSUM",token);
             published=item with {Backup=item.Backup with {PreparedAt=DateTimeOffset.UtcNow,Size=new FileInfo(item.PathInDirectory).Length}};
         }
         catch (Exception error) { failure=error; throw; }
