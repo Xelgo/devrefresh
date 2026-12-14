@@ -6,6 +6,7 @@ internal sealed record DeleteUsersBackup(string Schema,string Table,string Backu
 {
     public string QualifiedBackup=>RestoreSql.Q(Schema)+"."+RestoreSql.Q(Backup);
     public string QualifiedTable=>RestoreSql.Q(Schema)+"."+RestoreSql.Q(Table);
+    public string QualifiedParamsBackup=>RestoreSql.Q(Schema)+"."+RestoreSql.Q(Backup+"_params");
 }
 
 internal interface IDevDeletionUsers
@@ -30,7 +31,9 @@ internal sealed class DevDeletionUsers(RestoreSql sql) : IDevDeletionUsers
         await using var tx=(SqlTransaction)await db.BeginTransactionAsync(token);
         await RestoreSql.Execute(db,$"""
             SELECT * INTO {backup.QualifiedBackup} FROM {backup.QualifiedTable} WITH(TABLOCKX,HOLDLOCK);
+            SELECT * INTO {backup.QualifiedParamsBackup} FROM dbo.Params WITH(UPDLOCK,HOLDLOCK) WHERE FileName=N'users.usr';
             DELETE FROM {backup.QualifiedTable};
+            DELETE FROM dbo.Params WHERE FileName=N'users.usr';
             """,token,tx);
         token.ThrowIfCancellationRequested();
         await tx.CommitAsync(CancellationToken.None);
@@ -41,25 +44,35 @@ internal sealed class DevDeletionUsers(RestoreSql sql) : IDevDeletionUsers
     public async Task Restore(SqlSettings settings,string database,DeleteUsersBackup backup,CancellationToken token)
     {
         await using var db=await sql.Open(settings,database,token);
+        var users=await RestoreRows(db,backup.QualifiedTable,backup.QualifiedBackup,"",token);
+        var parameters=await RestoreRows(db,"dbo.Params",backup.QualifiedParamsBackup," WHERE FileName=N'users.usr'",token);
+        await using var tx=(SqlTransaction)await db.BeginTransactionAsync(token);
+        // Undo writes made during the failed RAC attempt, restoring both user stores together.
+        // Keep both backups if any part of recovery fails.
+        await RestoreSql.Execute(db,$"""
+            {users}
+            {parameters}
+            DROP TABLE {backup.QualifiedBackup},{backup.QualifiedParamsBackup};
+            """,token,tx);
+        token.ThrowIfCancellationRequested();
+        await tx.CommitAsync(CancellationToken.None);
+    }
+
+    private static async Task<string> RestoreRows(SqlConnection db,string table,string copy,string filter,CancellationToken token)
+    {
         var columns=await RestoreSql.Query(db,$"""
             SELECT name,is_identity FROM sys.columns
-            WHERE object_id=OBJECT_ID({RestoreSql.L(backup.QualifiedTable)})
+            WHERE object_id=OBJECT_ID({RestoreSql.L(table)})
                 AND is_computed=0 AND system_type_id<>189
             ORDER BY column_id
             """,token);
         var names=string.Join(",",columns.Select(column=>RestoreSql.Q((string)column["name"]!)));
         var identity=columns.Any(column=>Convert.ToBoolean(column["is_identity"]));
-        await using var tx=(SqlTransaction)await db.BeginTransactionAsync(token);
-        // Undo any user rows written by 1C during a failed attempt, retaining the table.
-        // Keep the backup if any part of recovery fails.
-        await RestoreSql.Execute(db,$"""
-            DELETE FROM {backup.QualifiedTable} WITH(TABLOCKX);
-            {(identity?$"SET IDENTITY_INSERT {backup.QualifiedTable} ON;":"")}
-            INSERT {backup.QualifiedTable}({names}) SELECT {names} FROM {backup.QualifiedBackup};
-            {(identity?$"SET IDENTITY_INSERT {backup.QualifiedTable} OFF;":"")}
-            DROP TABLE {backup.QualifiedBackup};
-            """,token,tx);
-        token.ThrowIfCancellationRequested();
-        await tx.CommitAsync(CancellationToken.None);
+        return $"""
+            DELETE FROM {table} WITH(TABLOCKX){filter};
+            {(identity?$"SET IDENTITY_INSERT {table} ON;":"")}
+            INSERT {table}({names}) SELECT {names} FROM {copy};
+            {(identity?$"SET IDENTITY_INSERT {table} OFF;":"")}
+            """;
     }
 }

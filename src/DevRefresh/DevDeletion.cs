@@ -153,7 +153,7 @@ internal sealed class DevDeletionBackend(IDevRasDeletion ras,RestoreSql sql,IDev
             try { await users.Restore(settings,target.Database,backup,recovery.Token); }
             catch(Exception restoreError)
             {
-                throw new InputException($"Удаление через кластер завершилось ошибкой: {Details(error)}. Не удалось восстановить данные пользователей: {Details(restoreError)}. Копия данных: {backup.QualifiedBackup} в SQL-базе «{target.Database}» (если база сохранилась).");
+                throw new InputException($"Удаление через кластер завершилось ошибкой: {Details(error)}. Не удалось восстановить данные пользователей: {Details(restoreError)}. Копии данных: {backup.QualifiedBackup} и {backup.QualifiedParamsBackup} в SQL-базе «{target.Database}» (если база сохранилась).");
             }
             throw new InputException($"Удаление через кластер завершилось ошибкой: {Details(error)}. Данные пользователей восстановлены.");
         }
