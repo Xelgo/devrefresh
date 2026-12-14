@@ -144,7 +144,7 @@ internal sealed class DevDeletionBackend(IDevRasDeletion ras,RestoreSql sql,IDev
     public async Task Remove(SqlSettings settings,DeleteTarget target,CancellationToken token)
     {
         var endpoint=DevRas.Require(settings);
-        var backup=await users.SaveAndRemove(settings,target.Database,token);
+        var backup=await users.SaveAndClear(settings,target.Database,token);
         try { await ras.Drop(settings,endpoint,target.Infobase,true,token); }
         catch(Exception error)
         {
@@ -153,9 +153,9 @@ internal sealed class DevDeletionBackend(IDevRasDeletion ras,RestoreSql sql,IDev
             try { await users.Restore(settings,target.Database,backup,recovery.Token); }
             catch(Exception restoreError)
             {
-                throw new InputException($"Удаление через кластер завершилось ошибкой: {Details(error)}. Не удалось вернуть таблицу пользователей: {Details(restoreError)}. Сохранённая таблица: {backup.QualifiedBackup} в SQL-базе «{target.Database}» (если база сохранилась).");
+                throw new InputException($"Удаление через кластер завершилось ошибкой: {Details(error)}. Не удалось восстановить данные пользователей: {Details(restoreError)}. Копия данных: {backup.QualifiedBackup} в SQL-базе «{target.Database}» (если база сохранилась).");
             }
-            throw new InputException($"Удаление через кластер завершилось ошибкой: {Details(error)}. Таблица пользователей возвращена на место.");
+            throw new InputException($"Удаление через кластер завершилось ошибкой: {Details(error)}. Данные пользователей восстановлены.");
         }
     }
 

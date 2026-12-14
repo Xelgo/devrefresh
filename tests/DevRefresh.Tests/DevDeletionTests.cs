@@ -40,10 +40,10 @@ public sealed class DevDeletionTests
     {
         public readonly DeleteUsersBackup Backup=new("dbo","v8users","DevRefreshDeleteUsers_test");
         public Exception? SaveError,RestoreError;
-        public Task<DeleteUsersBackup> SaveAndRemove(SqlSettings settings,string database,CancellationToken token)
+        public Task<DeleteUsersBackup> SaveAndClear(SqlSettings settings,string database,CancellationToken token)
         {
             Assert.Equal(Name,database);
-            steps.Add("save-remove");
+            steps.Add("save-clear");
             if(SaveError is not null)throw SaveError;
             return Task.FromResult(Backup);
         }
@@ -101,7 +101,7 @@ public sealed class DevDeletionTests
         var target=await deletion.Inspect(store.GetSettings()!,Name,default);
         Assert.Equal(backend.Target,target);
         await deletion.Remove(store.GetSettings()!,target,default);
-        Assert.Equal(new[]{"save-remove","drop"},steps);
+        Assert.Equal(new[]{"save-clear","drop"},steps);
         Assert.Equal(1,resources.Lists);
         Assert.Equal(1,resources.Drops);
     }
@@ -116,8 +116,8 @@ public sealed class DevDeletionTests
         var deletion=new DevDeletionBackend(resources,app.Services.GetRequiredService<RestoreSql>(),new Users(steps));
         var denied=await Assert.ThrowsAsync<InputException>(()=>deletion.Remove(store.GetSettings()!,backend.Target,default));
         Assert.Contains("1С отклонила авторизацию",denied.Message);
-        Assert.Contains("Таблица пользователей возвращена",denied.Message);
-        Assert.Equal(new[]{"save-remove","drop","restore"},steps);
+        Assert.Contains("Данные пользователей восстановлены",denied.Message);
+        Assert.Equal(new[]{"save-clear","drop","restore"},steps);
         Assert.Equal(1,resources.Drops);
         Assert.Equal(0,resources.Lists);
     }
@@ -133,8 +133,8 @@ public sealed class DevDeletionTests
         var resources=new Resources(backend.Target,steps){Error=new OperationCanceledException(cancellation.Token)};
         var deletion=new DevDeletionBackend(resources,app.Services.GetRequiredService<RestoreSql>(),new Users(steps));
         var error=await Assert.ThrowsAsync<InputException>(()=>deletion.Remove(store.GetSettings()!,backend.Target,cancellation.Token));
-        Assert.Contains("Таблица пользователей возвращена",error.Message);
-        Assert.Equal(new[]{"save-remove","drop","restore"},steps);
+        Assert.Contains("Данные пользователей восстановлены",error.Message);
+        Assert.Equal(new[]{"save-clear","drop","restore"},steps);
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public sealed class DevDeletionTests
         var deletion=new DevDeletionBackend(resources,app.Services.GetRequiredService<RestoreSql>(),
             new Users(steps){SaveError=new InputException("Нет доступа к таблице")});
         await Assert.ThrowsAsync<InputException>(()=>deletion.Remove(store.GetSettings()!,backend.Target,default));
-        Assert.Equal(new[]{"save-remove"},steps);
+        Assert.Equal(new[]{"save-clear"},steps);
         Assert.Equal(0,resources.Drops);
     }
 
@@ -165,7 +165,7 @@ public sealed class DevDeletionTests
         Assert.Contains("SQL недоступен",error.Message);
         Assert.Contains(users.Backup.QualifiedBackup,error.Message);
         Assert.Contains(Name,error.Message);
-        Assert.DoesNotContain("Таблица пользователей возвращена",error.Message);
+        Assert.DoesNotContain("Данные пользователей восстановлены",error.Message);
     }
 
     [Fact]
