@@ -8,13 +8,17 @@ internal sealed record IbcmdProcessResult(int ExitCode,string Output);
 
 public sealed class IbcmdProcessRunner
 {
+    private static readonly UTF8Encoding StrictUtf8=new(false,true);
+
     internal async Task<IbcmdProcessResult> Run(ProcessStartInfo start,string? password,TimeSpan timeout,
-        string[] secrets,CancellationToken token,string operationName="IBCMD",int maxOutputChars=8192,bool requireCompleteOutput=false)
+        string[] secrets,CancellationToken token,string operationName="IBCMD",int maxOutputChars=8192,bool requireCompleteOutput=false,
+        Encoding? outputFallback=null)
     {
         token.ThrowIfCancellationRequested();
         start.UseShellExecute=false;start.CreateNoWindow=true;start.WindowStyle=ProcessWindowStyle.Hidden;
         start.RedirectStandardInput=true;start.RedirectStandardOutput=true;start.RedirectStandardError=true;
-        start.StandardOutputEncoding=Encoding.UTF8;start.StandardErrorEncoding=Encoding.UTF8;
+        // Preserve each byte until we know whether this line is valid UTF-8. A BOM overrides this in StreamReader.
+        start.StandardOutputEncoding=start.StandardErrorEncoding=outputFallback is null ? Encoding.UTF8 : Encoding.Latin1;
         start.StandardInputEncoding=new UTF8Encoding(false);
         using var process=new Process{StartInfo=start};
         try { if(!process.Start())throw new InputException($"Не удалось запустить {operationName}."); }
@@ -27,11 +31,17 @@ public sealed class IbcmdProcessRunner
             var truncated=false;
             while(await reader.ReadLineAsync(deadline.Token) is {} line)
             {
+                if(outputFallback is not null && reader.CurrentEncoding.CodePage==Encoding.Latin1.CodePage && !Ascii.IsValid(line))
+                {
+                    var bytes=Encoding.Latin1.GetBytes(line);
+                    try { line=StrictUtf8.GetString(bytes); }
+                    catch(DecoderFallbackException) { line=outputFallback.GetString(bytes); }
+                }
                 if(!requireCompleteOutput)
                     foreach(var secret in secrets.Where(x=>x.Length>0).OrderByDescending(x=>x.Length))
                         line=line.Replace(secret,"[скрыто]",StringComparison.Ordinal);
                 line=new string(line.Where(x=>!char.IsControl(x) || x=='\t').ToArray());
-                tail.AppendLine(line.Length>2048?line[..2048]:line);
+                tail.AppendLine(!requireCompleteOutput && line.Length>2048?line[..2048]:line);
                 if(tail.Length>maxOutputChars)
                 {
                     truncated=true;

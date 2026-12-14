@@ -124,6 +124,7 @@ builder.Services.AddSingleton<WorkflowService>();
 builder.Services.AddSingleton<DevRas>();
 builder.Services.AddSingleton<IDevRasDeletion>(services=>services.GetRequiredService<DevRas>());
 builder.Services.AddSingleton<IDevDeletionBackend,DevDeletionBackend>();
+builder.Services.AddSingleton<IDevDeletionUsers,DevDeletionUsers>();
 builder.Services.AddSingleton<DevDeletion>();
 builder.Services.AddSingleton<IDevRasInventory>(services=>services.GetRequiredService<DevRas>());
 builder.Services.AddSingleton<IDevDirectory,WindowsDevDirectory>();

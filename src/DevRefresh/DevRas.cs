@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.SqlClient;
 
@@ -23,12 +24,12 @@ public interface IDevRasInventory
 
 internal interface IDevRasDeletion : IDevRasInventory
 {
-    Task<bool> PointsTo(SqlSettings sql,DevRasSettings ras,Guid id,string database,CancellationToken token,bool requireExactTarget);
     Task Drop(SqlSettings sql,DevRasSettings ras,Guid id,bool dropSql,CancellationToken token);
 }
 
 public sealed class DevRas(SettingsService settingsService,IDataProtectionProvider protection,IbcmdProcessRunner processes) : IDevRasDeletion
 {
+    internal static readonly Encoding ConsoleFallback=CodePagesEncodingProvider.Instance.GetEncoding(866)!;
     private IDataProtector Protector => protection.CreateProtector("DevRefresh.RasPassword.v1");
     public static object Public(DevRasSettings? ras) => new
     {
@@ -138,15 +139,23 @@ public sealed class DevRas(SettingsService settingsService,IDataProtectionProvid
         var host=ras.Host.Contains(':')?$"[{ras.Host}]":ras.Host;
         start.ArgumentList.Add($"{host}:{ras.Port}");
         var result=await processes.Run(start,null,TimeSpan.FromSeconds(45),[password,secret??""],token,"RAS (RAC)",
-            maxOutputChars:4*1024*1024,requireCompleteOutput:true);
+            maxOutputChars:4*1024*1024,requireCompleteOutput:true,outputFallback:ConsoleFallback);
         if(result.ExitCode!=0)
         {
             var details=result.Output[..Math.Min(result.Output.Length,1200)];
-            var code=authenticate && (details.Contains("аутентификац",StringComparison.OrdinalIgnoreCase) ||
-                details.Contains("authentication",StringComparison.OrdinalIgnoreCase)) ? "cluster_auth_failed" : "ras_unavailable";
+            var code=ErrorCode(command[0],details,authenticate);
             throw new InputException($"[{code}] RAS отклонил операцию {command[0]} {command[1]}. {details}");
         }
         return result.Output;
+    }
+
+    internal static string ErrorCode(string command,string details,bool authenticate)
+    {
+        if(command=="infobase" && (details.Contains("Недостаточно прав пользователя на информационную базу",StringComparison.OrdinalIgnoreCase)
+            || details.Contains("insufficient user rights for infobase",StringComparison.OrdinalIgnoreCase)))
+            return "infobase_access_denied";
+        return authenticate && (details.Contains("аутентификац",StringComparison.OrdinalIgnoreCase) ||
+            details.Contains("authentication",StringComparison.OrdinalIgnoreCase)) ? "cluster_auth_failed" : "ras_unavailable";
     }
 
     internal static IReadOnlyList<Dictionary<string,string>> Parse(string output,string key)

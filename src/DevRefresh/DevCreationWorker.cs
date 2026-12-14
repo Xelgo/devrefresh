@@ -148,6 +148,7 @@ public sealed class DevCreationWorker(Store store,DevCreation creation,DevRas ra
             finally { IbcmdWorkspaceCleanup.TryDelete(root,job.Id,logger); }
             return;
         }
+        const string restoreStage="Восстановление новой базы под служебным именем";
         if(plan.Mode=="developer_copy")
         {
             var paths=DatabaseCopy.BackupDirectories(settings)??throw new InputException("Не настроен каталог временных копий.");
@@ -165,7 +166,8 @@ public sealed class DevCreationWorker(Store store,DevCreation creation,DevRas ra
                 progress("Копирование базы-источника");
                 await DatabaseCopy.CreateBackup(owner,copyJob,plan.SourceDatabase!,Path.Combine(paths.SqlDirectory,filename),progress,logger,token);
                 using var backup=sql.OpenBackupSource(copySettings,filename,token);
-                await sql.Restore(settings,stage,backup.SqlPath,job.Id,false,token,progress:progress,replacing:markAttempt);
+                await sql.Restore(settings,stage,backup.SqlPath,job.Id,false,token,
+                    progress:progress,replacing:markAttempt,restoreStage:restoreStage);
             }
             finally
             {
@@ -179,7 +181,8 @@ public sealed class DevCreationWorker(Store store,DevCreation creation,DevRas ra
         { BackupDirectory=settings.ShrinkBackupDirectory,SqlBackupDirectory=settings.SqlShrinkBackupDirectory } : settings;
         using var archiveBak=sql.OpenBackupSource(backupSettings,plan.Source!.Name,token);
         CheckFile(Path.Combine(backupSettings.BackupDirectory,plan.Source.Name),plan.Source);
-        await sql.Restore(settings,stage,archiveBak.SqlPath,job.Id,false,token,progress:progress,replacing:markAttempt);
+        await sql.Restore(settings,stage,archiveBak.SqlPath,job.Id,false,token,
+            progress:progress,replacing:markAttempt,restoreStage:restoreStage);
     }
 
     private async Task Fail(WorkflowJob job,DevCreationResource state,WorkflowRunTiming? timing)

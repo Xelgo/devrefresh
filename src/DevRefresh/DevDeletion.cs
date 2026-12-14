@@ -2,14 +2,13 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.Data.SqlClient;
 
 namespace DevRefresh;
 
 internal sealed record DeletePreview(string Database);
 internal sealed record DeletePreviewResult(string Database,string Server,string Ticket);
 internal sealed record DeleteConfirmation(string Database,string Confirmation,string Ticket);
-internal sealed record DeleteTarget(string Database,string Server,Guid Cluster,Guid Infobase,Guid SqlId);
+internal sealed record DeleteTarget(string Database,string Server,Guid Cluster,Guid Infobase);
 internal sealed record DeleteTicket(string Actor,string Kind,DeleteTarget Target);
 
 internal static class DevDeletionEndpoints
@@ -67,18 +66,17 @@ internal sealed class DevDeletion(Store store,IDevDeletionBackend backend,IConfi
         try
         {
             await using var guard=await backend.Lock(settings,name,token);
-            var current=await backend.Inspect(settings,name,token);
-            if(current!=ticket.Target)throw new InputException("Регистрация ИБ или SQL-база изменилась. Повторите проверку.");
+            var current=ticket.Target;
             token.ThrowIfCancellationRequested();
             store.Audit(actor.Name,"dev-delete.started",$"{current.Server} / {name}, ИБ {current.Infobase}.");
-            // Finish verification even if the browser disconnects after RAC starts.
+            // Complete deletion or user-table recovery even if the browser disconnects.
             using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(2));
             await backend.Remove(settings,current,timeout.Token);
-            store.Audit(actor.Name,"dev-delete.completed",$"{current.Server} / {name}. Удаление из кластера и SQL подтверждено.");
+            store.Audit(actor.Name,"dev-delete.completed",$"{current.Server} / {name}. RAC выполнил удаление ИБ и SQL-базы.");
         }
         catch(Exception error)
         {
-            store.Audit(actor.Name,"dev-delete.failed",$"{settings.Server} / {name}. Удаление не подтверждено. {(error as InputException)?.Code}");
+            store.Audit(actor.Name,"dev-delete.failed",$"{settings.Server} / {name}. {(error as InputException)?.UserMessage ?? error.Message}");
             if(error is OperationCanceledException && !token.IsCancellationRequested)
                 throw new InputException("Время ожидания истекло. Проверьте регистрацию ИБ и SQL-базу.");
             throw;
@@ -118,7 +116,7 @@ internal interface IDevDeletionBackend
     Task Remove(SqlSettings settings,DeleteTarget target,CancellationToken token);
 }
 
-internal sealed class DevDeletionBackend(IDevRasDeletion ras,RestoreSql sql,ISqlGateway gateway) : IDevDeletionBackend
+internal sealed class DevDeletionBackend(IDevRasDeletion ras,RestoreSql sql,IDevDeletionUsers users) : IDevDeletionBackend
 {
     public async Task<IAsyncDisposable> Lock(SqlSettings settings,string name,CancellationToken token)
     {
@@ -139,54 +137,28 @@ internal sealed class DevDeletionBackend(IDevRasDeletion ras,RestoreSql sql,ISql
             .Where(x=>string.Equals(x.Name,name,StringComparison.OrdinalIgnoreCase)).ToArray();
         if(registrations.Length!=1 || registrations[0].Name!=name || registrations[0].Id==Guid.Empty)
             throw new InputException("В выбранном кластере не найдена единственная ИБ с точным именем базы.");
-        var id=registrations[0].Id;
-        try
-        {
-            if(!await ras.PointsTo(settings,endpoint,id,name,token,requireExactTarget:true))
-                throw new InputException("Регистрация ИБ не соответствует выбранному серверу и базе SQL.");
-        }
-        catch(InputException error) when(error.Code=="cluster_auth_failed")
-        {
-            throw new InputException("1С отклонила авторизацию при проверке ИБ. Проверьте права администратора кластера и самой ИБ.");
-        }
-        await using var connection=await sql.Open(settings,token:token);
-        await using var cmd=new SqlCommand("""
-            SELECT d.name,r.database_guid,
-                (SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE database_id=d.database_id AND is_user_process=1)
-            FROM sys.databases d JOIN sys.database_recovery_status r ON r.database_id=d.database_id
-            WHERE d.name=@name AND d.database_id>4 AND d.source_database_id IS NULL AND d.state=0
-            """,connection);
-        cmd.Parameters.AddWithValue("@name",name);
-        await using var row=await cmd.ExecuteReaderAsync(token);
-        if(!await row.ReadAsync(token) || row.GetString(0)!=name || row.IsDBNull(1) || row.GetGuid(1)==Guid.Empty)
-            throw new InputException("Не удалось подтвердить идентификатор активной Dev-базы в SQL Server.");
-        if(row.GetInt32(2)>0)throw new InputException("В базе есть активные SQL-соединения. Закройте их и повторите проверку.");
-        return new(name,settings.Server,endpoint.Cluster,id,row.GetGuid(1));
+        // summary list supplies the identifier without authenticating against the infobase.
+        return new(name,settings.Server,endpoint.Cluster,registrations[0].Id);
     }
 
     public async Task Remove(SqlSettings settings,DeleteTarget target,CancellationToken token)
     {
         var endpoint=DevRas.Require(settings);
-        string? issue=null;
+        var backup=await users.SaveAndRemove(settings,target.Database,token);
         try { await ras.Drop(settings,endpoint,target.Infobase,true,token); }
-        catch(InputException error) { issue=error.UserMessage; }
-
-        // A failed RAC call can still have removed one of the two resources.
-        bool? registrationLeft=null,databaseLeft=null;
-        try
+        catch(Exception error)
         {
-            registrationLeft=(await ras.Databases(settings,endpoint,token)).Any(x=>x.Id==target.Infobase ||
-                string.Equals(x.Name,target.Database,StringComparison.OrdinalIgnoreCase));
+            // Recovery gets its own deadline: the RAC token may already be cancelled.
+            using var recovery=new CancellationTokenSource(TimeSpan.FromMinutes(1));
+            try { await users.Restore(settings,target.Database,backup,recovery.Token); }
+            catch(Exception restoreError)
+            {
+                throw new InputException($"Удаление через кластер завершилось ошибкой: {Details(error)}. Не удалось вернуть таблицу пользователей: {Details(restoreError)}. Сохранённая таблица: {backup.QualifiedBackup} в SQL-базе «{target.Database}» (если база сохранилась).");
+            }
+            throw new InputException($"Удаление через кластер завершилось ошибкой: {Details(error)}. Таблица пользователей возвращена на место.");
         }
-        catch(InputException error) { issue??=error.UserMessage; }
-        try
-        {
-            databaseLeft=(await gateway.List(settings,token)).Any(x=>string.Equals(x.Name,target.Database,StringComparison.OrdinalIgnoreCase));
-        }
-        catch(SqlServiceException error) { issue??=error.Message; }
-        if(registrationLeft==false && databaseLeft==false)return;
-        var cluster=registrationLeft switch { true=>"регистрация осталась",false=>"регистрация удалена",null=>"проверка не удалась" };
-        var database=databaseLeft switch { true=>"база осталась",false=>"база удалена",null=>"проверка не удалась" };
-        throw new InputException($"Удаление не подтверждено. Кластер 1С — {cluster}. SQL Server — {database}. {issue}");
     }
+
+    private static string Details(Exception error)=>error is InputException input ? input.UserMessage :
+        error is OperationCanceledException ? "Время ожидания истекло или операция отменена" : error.Message;
 }

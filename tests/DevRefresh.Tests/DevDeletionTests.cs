@@ -15,37 +15,59 @@ public sealed class DevDeletionTests
     private const string Route="/api/admin/databases/delete/";
     private static readonly AppUser Admin=new(@"CORP\alice","domain",true,"alice");
 
-    private sealed class Resources(DeleteTarget target) : IDevRasDeletion,ISqlGateway
+    private sealed class Resources(DeleteTarget target,List<string> steps) : IDevRasDeletion
     {
-        public bool Registered=true,Exists=true,Accept=false;
-        public int Drops;
+        public Exception? Error;
+        public int Drops,Lists;
         public Task<DevRasCluster[]> Clusters(SqlSettings settings,DevRasSettings ras,CancellationToken token)=>throw new NotSupportedException();
-        public Task<ConnectionResult> Test(SqlSettings settings,CancellationToken token)=>throw new NotSupportedException();
-        public Task<DevRasBase[]> Databases(SqlSettings settings,DevRasSettings ras,CancellationToken token)=>
-            Task.FromResult<DevRasBase[]>(Registered ? [new(target.Infobase,Name,"")] : []);
-        public Task<IReadOnlyList<SqlDatabaseInfo>> List(SqlSettings settings,CancellationToken token)=>
-            Task.FromResult<IReadOnlyList<SqlDatabaseInfo>>(Exists ? [new(Name,"ONLINE")] : []);
-        public Task<bool> PointsTo(SqlSettings sql,DevRasSettings ras,Guid id,string database,CancellationToken token,bool requireExactTarget)
+        public Task<DevRasBase[]> Databases(SqlSettings settings,DevRasSettings ras,CancellationToken token)
         {
-            Assert.True(requireExactTarget);
-            return Task.FromResult(false);
+            Lists++;
+            return Task.FromResult<DevRasBase[]>([new(target.Infobase,Name,"")]);
         }
         public Task Drop(SqlSettings sql,DevRasSettings ras,Guid id,bool dropSql,CancellationToken token)
         {
             Assert.Equal(target.Infobase,id);
             Assert.True(dropSql);
             Drops++;
-            if(!Accept)throw new InputException("1С отклонила авторизацию");
+            steps.Add("drop");
+            if(Error is not null)throw Error;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class Users(List<string> steps) : IDevDeletionUsers
+    {
+        public readonly DeleteUsersBackup Backup=new("dbo","v8users","DevRefreshDeleteUsers_test");
+        public Exception? SaveError,RestoreError;
+        public Task<DeleteUsersBackup> SaveAndRemove(SqlSettings settings,string database,CancellationToken token)
+        {
+            Assert.Equal(Name,database);
+            steps.Add("save-remove");
+            if(SaveError is not null)throw SaveError;
+            return Task.FromResult(Backup);
+        }
+        public Task Restore(SqlSettings settings,string database,DeleteUsersBackup backup,CancellationToken token)
+        {
+            Assert.Equal(Name,database);
+            Assert.Equal(Backup,backup);
+            Assert.False(token.IsCancellationRequested);
+            steps.Add("restore");
+            if(RestoreError is not null)throw RestoreError;
             return Task.CompletedTask;
         }
     }
 
     private sealed class Backend : IDevDeletionBackend
     {
-        public DeleteTarget Target=new(Name,"dev-sql",Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid());
-        public int Attempts;
+        public DeleteTarget Target=new(Name,"dev-sql",Guid.NewGuid(),Guid.NewGuid());
+        public int Attempts,Inspections;
         public Action? OnRemove;
-        public Task<DeleteTarget> Inspect(SqlSettings settings,string name,CancellationToken token)=>Task.FromResult(Target);
+        public Task<DeleteTarget> Inspect(SqlSettings settings,string name,CancellationToken token)
+        {
+            Inspections++;
+            return Task.FromResult(Target);
+        }
         public Task<IAsyncDisposable> Lock(SqlSettings settings,string name,CancellationToken token)=>
             Task.FromResult<IAsyncDisposable>(new MemoryStream());
         public Task Remove(SqlSettings settings,DeleteTarget target,CancellationToken token)
@@ -69,28 +91,81 @@ public sealed class DevDeletionTests
     }
 
     [Fact]
-    public async Task RacMustMatchTheTargetAndBothResourcesMustBeGone()
+    public async Task DeletionUsesOnlySummaryThenUserTableAndRacWithoutResourceChecks()
     {
         using var app=new Factory();
         var (_,backend,store)=Setup(app);
-        var resources=new Resources(backend.Target);
-        var deletion=new DevDeletionBackend(resources,app.Services.GetRequiredService<RestoreSql>(),resources);
-        var settings=store.GetSettings()!;
-        var mismatch=await Assert.ThrowsAsync<InputException>(()=>deletion.Inspect(settings,Name,default));
-        Assert.Contains("не соответствует",mismatch.Message);
-        Assert.Equal(0,resources.Drops);
-        Task Remove()=>deletion.Remove(settings,backend.Target,default);
-        var denied=await Assert.ThrowsAsync<InputException>(Remove);
-        Assert.Contains("отклонила авторизацию",denied.Message);
+        var steps=new List<string>();
+        var resources=new Resources(backend.Target,steps);
+        var deletion=new DevDeletionBackend(resources,app.Services.GetRequiredService<RestoreSql>(),new Users(steps));
+        var target=await deletion.Inspect(store.GetSettings()!,Name,default);
+        Assert.Equal(backend.Target,target);
+        await deletion.Remove(store.GetSettings()!,target,default);
+        Assert.Equal(new[]{"save-remove","drop"},steps);
+        Assert.Equal(1,resources.Lists);
         Assert.Equal(1,resources.Drops);
-        resources.Accept=true;
-        resources.Registered=false;
-        Assert.Contains("база осталась",(await Assert.ThrowsAsync<InputException>(Remove)).Message);
-        resources.Exists=false;
-        resources.Registered=true;
-        Assert.Contains("регистрация осталась",(await Assert.ThrowsAsync<InputException>(Remove)).Message);
-        resources.Registered=false;
-        await Remove();
+    }
+
+    [Fact]
+    public async Task RacFailureRestoresUsersAndPreservesOriginalError()
+    {
+        using var app=new Factory();
+        var (_,backend,store)=Setup(app);
+        var steps=new List<string>();
+        var resources=new Resources(backend.Target,steps){Error=new InputException("1С отклонила авторизацию")};
+        var deletion=new DevDeletionBackend(resources,app.Services.GetRequiredService<RestoreSql>(),new Users(steps));
+        var denied=await Assert.ThrowsAsync<InputException>(()=>deletion.Remove(store.GetSettings()!,backend.Target,default));
+        Assert.Contains("1С отклонила авторизацию",denied.Message);
+        Assert.Contains("Таблица пользователей возвращена",denied.Message);
+        Assert.Equal(new[]{"save-remove","drop","restore"},steps);
+        Assert.Equal(1,resources.Drops);
+        Assert.Equal(0,resources.Lists);
+    }
+
+    [Fact]
+    public async Task CancelledRacStillRestoresUsers()
+    {
+        using var app=new Factory();
+        var (_,backend,store)=Setup(app);
+        var steps=new List<string>();
+        using var cancellation=new CancellationTokenSource();
+        cancellation.Cancel();
+        var resources=new Resources(backend.Target,steps){Error=new OperationCanceledException(cancellation.Token)};
+        var deletion=new DevDeletionBackend(resources,app.Services.GetRequiredService<RestoreSql>(),new Users(steps));
+        var error=await Assert.ThrowsAsync<InputException>(()=>deletion.Remove(store.GetSettings()!,backend.Target,cancellation.Token));
+        Assert.Contains("Таблица пользователей возвращена",error.Message);
+        Assert.Equal(new[]{"save-remove","drop","restore"},steps);
+    }
+
+    [Fact]
+    public async Task FailedSnapshotDoesNotCallRac()
+    {
+        using var app=new Factory();
+        var (_,backend,store)=Setup(app);
+        var steps=new List<string>();
+        var resources=new Resources(backend.Target,steps);
+        var deletion=new DevDeletionBackend(resources,app.Services.GetRequiredService<RestoreSql>(),
+            new Users(steps){SaveError=new InputException("Нет доступа к таблице")});
+        await Assert.ThrowsAsync<InputException>(()=>deletion.Remove(store.GetSettings()!,backend.Target,default));
+        Assert.Equal(new[]{"save-remove"},steps);
+        Assert.Equal(0,resources.Drops);
+    }
+
+    [Fact]
+    public async Task FailedRecoveryReportsBothErrorsAndBackupLocation()
+    {
+        using var app=new Factory();
+        var (_,backend,store)=Setup(app);
+        var steps=new List<string>();
+        var resources=new Resources(backend.Target,steps){Error=new InputException("Ошибка RAC")};
+        var users=new Users(steps){RestoreError=new InvalidOperationException("SQL недоступен")};
+        var deletion=new DevDeletionBackend(resources,app.Services.GetRequiredService<RestoreSql>(),users);
+        var error=await Assert.ThrowsAsync<InputException>(()=>deletion.Remove(store.GetSettings()!,backend.Target,default));
+        Assert.Contains("Ошибка RAC",error.Message);
+        Assert.Contains("SQL недоступен",error.Message);
+        Assert.Contains(users.Backup.QualifiedBackup,error.Message);
+        Assert.Contains(Name,error.Message);
+        Assert.DoesNotContain("Таблица пользователей возвращена",error.Message);
     }
 
     [Fact]
@@ -119,7 +194,7 @@ public sealed class DevDeletionTests
     }
 
     [Fact]
-    public async Task ExactNameSameAdminAndUnchangedIdentifiersAreRequired()
+    public async Task ExactNameAndSameAdminAreRequiredWithoutRepeatingInspection()
     {
         using var app=new Factory();
         var (service,backend,_)=Setup(app);
@@ -134,12 +209,10 @@ public sealed class DevDeletionTests
         await Assert.ThrowsAsync<InputException>(()=>service.Confirm(request,developer,default));
         await Assert.ThrowsAsync<InputException>(()=>service.Confirm(request,Admin with {Name=@"CORP\bob"},default));
         await Assert.ThrowsAsync<InputException>(()=>service.Confirm(request with {Ticket="forged"},Admin,default));
-        var old=backend.Target;
-        backend.Target=old with {Infobase=Guid.NewGuid()};
-        await Assert.ThrowsAsync<InputException>(()=>service.Confirm(request,Admin,default));
-        backend.Target=old with {SqlId=Guid.NewGuid()};
-        await Assert.ThrowsAsync<InputException>(()=>service.Confirm(request,Admin,default));
         Assert.Equal(0,backend.Attempts);
+        await service.Confirm(request,Admin,default);
+        Assert.Equal(1,backend.Inspections);
+        Assert.Equal(1,backend.Attempts);
     }
 
     [Fact]

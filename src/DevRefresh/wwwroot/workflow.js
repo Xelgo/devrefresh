@@ -349,7 +349,7 @@ async function openDeleteDatabaseDialog(database) {
       <label for="delete-database-name">Введите или вставьте точное имя ИБ с учётом регистра</label>
       <input id="delete-database-name" name="confirmation" class="mono" autocomplete="off" spellcheck="false" required autofocus>
     </div>
-    <div class="form-result" role="status">Проверяем регистрацию 1С и базу SQL…</div>
+    <div class="form-result" role="status">Получаем идентификатор ИБ в кластере…</div>
     <div class="dialog-actions">
       <button class="button" type="button" data-close="delete-database-dialog">Отмена</button>
       <button class="button primary" type="submit" disabled>Удалить базу</button>
@@ -368,7 +368,7 @@ async function openDeleteDatabaseDialog(database) {
     const request = { database, confirmation: field.value, ticket };
     ticket = null;
     field.readOnly = true;
-    result(form, "Удаляем базу и проверяем результат…");
+    result(form, "Удаляем базу через кластер 1С…");
     await busy(form, async () => {
       await api("/api/admin/databases/delete/confirm", { method: "POST", body: JSON.stringify(request) });
       dialog.close();

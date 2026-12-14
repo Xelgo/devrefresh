@@ -169,6 +169,31 @@ public sealed class DtRestoreTests
     }
 
     [Fact]
+    public async Task RacDecodesOem866ErrorsAndUtf8OutputBeforeRedactingSecrets()
+    {
+        const string diagnostic="Недостаточно прав пользователя на информационную базу bp_gm_dev_shchukin_vv_agent1";
+        const string secret="секретный-пароль";
+        var start=PowerShell($$"""
+            $out=[Console]::OpenStandardOutput()
+            $err=[Console]::OpenStandardError()
+            $bytes=[Text.Encoding]::UTF8.GetBytes("name : Разработка 1С")
+            $out.Write($bytes,0,$bytes.Length)
+            $bytes=[Text.Encoding]::GetEncoding(866).GetBytes("{{diagnostic}} {{secret}}")
+            $err.Write($bytes,0,$bytes.Length)
+            exit 1
+            """);
+        var result=await new IbcmdProcessRunner().Run(start,null,TimeSpan.FromSeconds(15),[secret],default,
+            "RAS (RAC)",requireCompleteOutput:true,outputFallback:DevRas.ConsoleFallback);
+        Assert.Equal(1,result.ExitCode);
+        Assert.Contains("name : Разработка 1С",result.Output);
+        Assert.Contains(diagnostic+" [скрыто]",result.Output);
+        Assert.DoesNotContain(secret,result.Output);
+        Assert.DoesNotContain("�",result.Output);
+        Assert.Equal("infobase_access_denied",DevRas.ErrorCode("infobase",result.Output,true));
+        Assert.Equal("cluster_auth_failed",DevRas.ErrorCode("infobase","Ошибка аутентификации администратора кластера",true));
+    }
+
+    [Fact]
     public async Task ProcessDrainsBothStreamsPassesStdinRedactsSecretsAndReportsExitCode()
     {
         var runner=new IbcmdProcessRunner();
