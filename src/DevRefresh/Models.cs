@@ -28,7 +28,8 @@ public sealed record BackupFile(string Name, long Size, DateTimeOffset ModifiedA
 public sealed record DatabaseEntry(string Name, string SourceKey, string OwnerKey,
     string State, BackupFile? Backup, long? SizeBytes = null, string? BackupSourceKey = null,
     bool IsTestContour = false, BackupFile? DtBackup = null, bool IsMine = false);
-public sealed record SqlDatabaseInfo(string Name, string State, long? SizeBytes = null, bool IsSnapshot = false);
+public sealed record SqlDatabaseInfo(string Name, string State, long? SizeBytes = null, bool IsSnapshot = false,
+    long? LogBytes = null);
 public sealed record AuditEntry(long Id, string At, string Actor, string Action, string Detail);
 public sealed record ConnectionResult(string ServerName, string Version, string Edition);
 

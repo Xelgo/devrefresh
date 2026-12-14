@@ -144,7 +144,8 @@ public sealed class SqlGateway(SettingsService settingsService, ILogger<SqlGatew
             await using var cmd = connection.CreateCommand();
             cmd.CommandTimeout = 10;
             cmd.CommandText = """
-                SELECT d.name,d.state_desc,SUM(CONVERT(bigint,f.size)*8192) AS size_bytes,d.source_database_id
+                SELECT d.name,d.state_desc,SUM(CONVERT(bigint,f.size)*8192) AS size_bytes,d.source_database_id,
+                       SUM(CASE WHEN f.type=1 THEN CONVERT(bigint,f.size)*8192 END) AS log_bytes
                 FROM sys.databases AS d
                 LEFT JOIN sys.master_files AS f ON f.database_id=d.database_id
                 WHERE d.database_id > 4
@@ -153,7 +154,9 @@ public sealed class SqlGateway(SettingsService settingsService, ILogger<SqlGatew
                 """;
             await using var rows = await cmd.ExecuteReaderAsync(token);
             var result = new List<SqlDatabaseInfo>();
-            while (await rows.ReadAsync(token)) result.Add(new(rows.GetString(0), rows.GetString(1),rows.IsDBNull(2)?null:rows.GetInt64(2),!rows.IsDBNull(3)));
+            while (await rows.ReadAsync(token))
+                result.Add(new(rows.GetString(0), rows.GetString(1), rows.IsDBNull(2) ? null : rows.GetInt64(2),
+                    !rows.IsDBNull(3), rows.IsDBNull(4) ? null : rows.GetInt64(4)));
             return result;
         }
         catch (SqlException ex) { throw ConvertError(ex); }

@@ -59,15 +59,17 @@ function backupAliasesMarkup(catalog) {
 
 async function loadReduction() {
   if (flow.tab === "dev-analyses") return loadDevAnalyses();
+  if (flow.tab === "dev-overview") return loadDevOverview();
+  const catalogActive = () => state.page === "reduction" && !["dev-analyses", "dev-overview"].includes(flow.tab);
   document.querySelector("#content").innerHTML = reductionHeader() + '<div class="loading">Загружаем типы баз и бэкапы…</div>';
   try {
     flow.catalog = await api("/api/admin/reduction/catalog");
     const pending = flow.catalog.analyses.find(j => !jobFinished(j));
     if (pending) flow.analysisJob = pending;
-    if (state.page === "reduction" && flow.tab !== "dev-analyses") reductionPage();
+    if (catalogActive()) reductionPage();
     if (pending) pollAnalysis(pending.id);
   } catch (error) {
-    if (state.page === "reduction" && flow.tab !== "dev-analyses")
+    if (catalogActive())
       document.querySelector("#content").innerHTML = reductionHeader() + `<div class="notice error">${esc(error.message)}</div>`;
   }
 }
@@ -115,11 +117,13 @@ function reductionHeader() {
       <button type="button" class="button ${flow.tab === "analysis" ? "primary" : ""}" aria-pressed="${flow.tab === "analysis"}" data-reduction-tab="analysis">Анализ таблиц</button>
       <button type="button" class="button ${flow.tab === "aliases" ? "primary" : ""}" aria-pressed="${flow.tab === "aliases"}" data-reduction-tab="aliases">Соответствия бэкапов</button>
       <button type="button" class="button ${flow.tab === "shrink" ? "primary" : ""}" aria-pressed="${flow.tab === "shrink"}" data-reduction-tab="shrink">Расписание Shrink</button>
+      <button type="button" class="button ${flow.tab === "dev-overview" ? "primary" : ""}" aria-pressed="${flow.tab === "dev-overview"}" data-reduction-tab="dev-overview">Обзор Dev-баз</button>
       <button type="button" class="button ${flow.tab === "dev-analyses" ? "primary" : ""}" aria-pressed="${flow.tab === "dev-analyses"}" data-reduction-tab="dev-analyses">Анализ Dev-баз</button>
     </nav>`;
 }
 
 function reductionPage() {
+  if (flow.tab === "dev-overview") return;
   if (flow.tab === "dev-analyses") return renderDevAnalyses();
   const catalog = flow.catalog;
   if (!catalog) return;

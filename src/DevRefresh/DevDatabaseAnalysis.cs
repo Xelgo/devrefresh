@@ -18,6 +18,32 @@ internal sealed class DevDatabaseAnalysis(Store store, ISqlGateway gateway, Rest
         Path.GetFullPath(configuration["DataDirectory"] ?? "App_Data", environment.ContentRootPath), "dev-analyses");
     private readonly SemaphoreSlim running = new(1);
 
+    public async Task<IResult> Overview(CancellationToken token)
+    {
+        var settings = store.GetSettings() ?? throw new InputException("Подключение к SQL Server не настроено.");
+        var databases = await gateway.List(settings, token);
+        var managed = store.CreationTargets(settings);
+        var owners = store.CreationOwners(settings.Server);
+        var allowed = configuration.GetSection("TestContour:AllowedTargets").Get<string[]>();
+        var rows = databases.Where(db => !db.IsSnapshot && IsAllowed(db.Name, allowed))
+            .Select(db => (Db: db, Parsed: Rules.ParseDatabase(db.Name, settings), Job: managed.GetValueOrDefault(db.Name)))
+            .Where(x => x.Parsed is not null && x.Job is null or { Status: "Succeeded" })
+            .Select(x =>
+            {
+                var parsed = x.Parsed!;
+                var login = x.Job?.Request.Creation?.Login;
+                if (login is null && owners.TryGetValue(x.Db.Name, out var owner))
+                    login = Rules.OwnerFromIdentity(owner);
+                return new
+                {
+                    x.Db.Name, x.Db.State, x.Db.SizeBytes, x.Db.LogBytes, parsed.SourceKey, parsed.IsTestContour,
+                    OwnerKey = parsed.IsTestContour ? "" : login ?? parsed.OwnerKey,
+                    OwnerFromName = !parsed.IsTestContour && login is null
+                };
+            }).ToArray();
+        return Results.Ok(new { Databases = rows, MeasuredAt = DateTimeOffset.UtcNow });
+    }
+
     public async Task<IResult> Catalog(CancellationToken token)
     {
         var reports = new List<DevAnalysisSummary>();
@@ -124,7 +150,9 @@ internal sealed class DevDatabaseAnalysis(Store store, ISqlGateway gateway, Rest
     private bool IsDevDatabase(SqlDatabaseInfo database,SqlSettings settings)
     {
         if (database.IsSnapshot || database.State != "ONLINE" || Rules.ParseDatabase(database.Name,settings) is null) return false;
-        var allowed = configuration.GetSection("TestContour:AllowedTargets").Get<string[]>();
-        return allowed is not { Length: > 0 } || allowed.Contains(database.Name, StringComparer.OrdinalIgnoreCase);
+        return IsAllowed(database.Name, configuration.GetSection("TestContour:AllowedTargets").Get<string[]>());
     }
+
+    private static bool IsAllowed(string name, string[]? allowed) =>
+        allowed is not { Length: > 0 } || allowed.Contains(name, StringComparer.OrdinalIgnoreCase);
 }

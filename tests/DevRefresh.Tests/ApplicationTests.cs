@@ -119,6 +119,52 @@ public sealed class ApplicationTests
     private static SettingsInput Settings(string path, string? password = "SQL-synthetic-password!") =>
         new("TEST-SQL", "sql", "dev_service", password, path, path, false);
 
+    private sealed class OverviewGateway : ISqlGateway
+    {
+        public Task<ConnectionResult> Test(SqlSettings settings, CancellationToken token) =>
+            Task.FromResult(new ConnectionResult("TEST-SQL", "test", "test"));
+        public Task<IReadOnlyList<SqlDatabaseInfo>> List(SqlSettings settings, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<SqlDatabaseInfo>>([
+                new("bp_dev_alice_edt", "ONLINE", 9126805504L, LogBytes: 536870912L),
+                new("ut_dev_bob", "OFFLINE"), new("bp_tk", "ONLINE", 100),
+                new("bp_dev_snapshot", "ONLINE", 100, true), new("bp_prod", "ONLINE", 500)
+            ]);
+    }
+
+    [Fact]
+    public async Task OverviewReportsOnlyAllowedDatabasesAndPreservesUnknownSizes()
+    {
+        const string path = "/api/admin/reduction/dev-analyses/overview";
+        using var app = new Factory { SqlGateway = new OverviewGateway() };
+        using var admin = app.Client();
+        await Setup(admin);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(admin, HttpMethod.Put, "/api/admin/settings", Settings(app.DirectoryPath))).StatusCode);
+        using var developer = app.Client();
+        developer.DefaultRequestHeaders.Add("Test-Domain", @"CORP\alice");
+        Assert.Equal(HttpStatusCode.Forbidden, (await developer.GetAsync(path)).StatusCode);
+
+        app.Services.GetRequiredService<Store>().SaveCreationOwner("TEST-SQL", "bp_dev_alice_edt", @"CORP\Alice", "admin");
+        var result = (await admin.GetFromJsonAsync<JsonObject>(path))!;
+        var rows = result["databases"]!.AsArray();
+        Assert.NotNull(result["measuredAt"]);
+        Assert.Equal(3, rows.Count);
+        Assert.Equal("alice", rows[0]!["ownerKey"]!.GetValue<string>());
+        Assert.False(rows[0]!["ownerFromName"]!.GetValue<bool>());
+        Assert.Equal("bp", rows[0]!["sourceKey"]!.GetValue<string>());
+        Assert.Equal(9126805504L, rows[0]!["sizeBytes"]!.GetValue<long>());
+        Assert.Equal(536870912L, rows[0]!["logBytes"]!.GetValue<long>());
+        Assert.True(rows[1]!["ownerFromName"]!.GetValue<bool>());
+        Assert.Equal("OFFLINE", rows[1]!["state"]!.GetValue<string>());
+        Assert.Null(rows[1]!["sizeBytes"]);
+        Assert.Null(rows[1]!["logBytes"]);
+        Assert.True(rows[2]!["isTestContour"]!.GetValue<bool>());
+        Assert.Equal("", rows[2]!["ownerKey"]!.GetValue<string>());
+        app.Services.GetRequiredService<IConfiguration>()["TestContour:AllowedTargets:0"] = "BP_DEV_ALICE_EDT";
+        var limited = (await admin.GetFromJsonAsync<JsonObject>(path))!;
+        Assert.Equal("bp_dev_alice_edt", Assert.Single(limited["databases"]!.AsArray())!["name"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData("CORP\\demo_owner", "bp_gm_dev_demo_owner", true)]
     [InlineData("corp\\DEMO_OWNER", "do_ke_dev_Demo_Owner", true)]
