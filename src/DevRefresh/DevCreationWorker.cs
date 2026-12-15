@@ -135,8 +135,8 @@ public sealed class DevCreationWorker(Store store,DevCreation creation,DevRas ra
             string? archive=plan.Mode=="dt"?Path.Combine(dt.BackupDirectory,plan.Source!.Name):null;
             await using var source=archive is null?null:OpenDt(archive,plan.Source!);
             var createSettings=settings with{DtRestore=dt};
-            var version=await ibcmd.Probe(createSettings,token);
-            var launch=ibcmd.Prepare(createSettings,stage,archive,work,version,job.Id);
+            await ibcmd.Probe(createSettings,token);
+            var launch=ibcmd.Prepare(createSettings,job.Id,archive,work);
             await ibcmd.CheckCreatePermission(createSettings,launch,token);
             Directory.CreateDirectory(work);
             try
@@ -160,7 +160,7 @@ public sealed class DevCreationWorker(Store store,DevCreation creation,DevRas ra
             await using var owner=await sql.Open(settings,token:token);
             if(!await DatabaseCopy.TryRefreshLock(owner,plan.SourceDatabase!,"Shared",token))
                 throw new InputException("База-источник сейчас обновляется.");
-            store.RegisterCopyBackup(job.Id,filename,settings,"Копирование базы-источника");
+            store.RegisterJobResource(job.Id,filename,settings,"Копирование базы-источника");
             try
             {
                 progress("Копирование базы-источника");

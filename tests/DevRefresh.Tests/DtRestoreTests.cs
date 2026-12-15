@@ -96,19 +96,59 @@ public sealed class DtRestoreTests
         var settings=service.Prepare(input);
         var runner=app.Services.GetRequiredService<IbcmdRestore>();
         var archive=Path.Combine(app.DirectoryPath,"dt","bp_18-11-2026.dt");
-        var launch=runner.Prepare(settings,"bp_gm_dev_demo_owner",archive,Path.Combine(app.DirectoryPath,"work's folder"),new(8,3,27,2214));
+        var id=Guid.NewGuid().ToString("N");
+        var work=Path.Combine(app.DirectoryPath,"work's folder");
+        Assert.Throws<InputException>(()=>runner.Prepare(settings,"bp_gm_dev_demo_owner",archive,work));
+        var launch=runner.Prepare(settings,id,archive,work);
         Assert.Equal("DT sql ' & password!",launch.SqlPassword);
         Assert.Contains("--db-user=dt_sql",launch.Start.ArgumentList);
-        Assert.Contains("--db-name=bp_gm_dev_demo_owner",launch.Start.ArgumentList);
+        Assert.Equal("--db-name=DevRefreshStage_"+id,Assert.Single(launch.Start.ArgumentList,x=>x.StartsWith("--db-name=")));
         Assert.Contains("--request-db-pwd",launch.Start.ArgumentList);
         Assert.DoesNotContain(launch.Start.ArgumentList,x=>x.Contains(launch.SqlPassword));
         Assert.Contains("--force",launch.Start.ArgumentList);
         Assert.Equal("--restore="+archive,launch.Start.ArgumentList.Last());
         Assert.Equal("create",launch.Start.ArgumentList[1]);
         Assert.DoesNotContain(launch.Start.ArgumentList,x=>x.StartsWith("--user=") || x.StartsWith("--password="));
-        var fallback=runner.Prepare(app.Services.GetRequiredService<Store>().GetSettings()!,"bp_gm_dev_demo_owner",archive,"C:\\work",new(8,3,27,0));
+        var fallback=runner.Prepare(app.Services.GetRequiredService<Store>().GetSettings()!,id,archive,work);
         Assert.Equal(DtSqlPassword,fallback.SqlPassword);
         Assert.DoesNotContain("Infobase",await client.GetStringAsync("/api/admin/settings"),StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task InterruptedDtRetainsOnlyItsStageForCleanupUntilCleared()
+    {
+        using var app=new Factory();using var client=await Prepare(app);
+        var store=app.Services.GetRequiredService<Store>();
+        var settings=store.GetSettings()!;
+        var job=store.CreateJob("refresh","admin","bp_gm","bp_gm_dev_demo_owner",
+            new(settings,"",null,[],false,true,UseDt:true));
+        Assert.True(store.TryStartJob(job.Id,DateTimeOffset.UtcNow));
+        var stage=DevCreation.StageName(job.Id);
+        store.RegisterJobResource(job.Id,stage,settings,"Загрузка .dt");
+        Assert.Empty(store.GetCleanupJobs());
+        store.InterruptRunningJobs();
+        var pending=Assert.Single(store.GetCleanupJobs());
+        Assert.Equal(stage,pending.ResourceName);
+        Assert.NotEqual(pending.Target,pending.ResourceName);
+        store.ClearResource(job.Id);
+        Assert.Empty(store.GetCleanupJobs());
+    }
+
+    [Fact]
+    public async Task IbcmdPreservesOemDiagnosticsWithoutExposingSqlPassword()
+    {
+        using var app=new Factory();using var client=app.Client();
+        var ibcmd=app.Services.GetRequiredService<IbcmdRestore>();
+        var start=PowerShell("""
+            $password=[Console]::ReadLine()
+            $bytes=[Text.Encoding]::GetEncoding(866).GetBytes("Нарушено условие уникальности данных. $password")
+            [Console]::OpenStandardError().Write($bytes,0,$bytes.Length)
+            exit 1
+            """);
+        var error=await Assert.ThrowsAsync<InputException>(()=>ibcmd.Execute(
+            new(start,"sql",SqlPassword,TimeSpan.FromSeconds(15)),default));
+        Assert.Contains("Нарушено условие уникальности данных. [скрыто]",error.Message);
+        Assert.DoesNotContain(SqlPassword,error.Message);
     }
 
     [Fact]

@@ -295,20 +295,20 @@ public sealed partial class Store
         return (string?)cmd.ExecuteScalar()=="Running";
     }
     public WorkflowJob[] GetCleanupJobs()=>GetJobsInternal("WHERE resource_name IS NOT NULL AND status NOT IN('Queued','Running')",null);
-    internal void RegisterCopyBackup(string id,string filename,SqlSettings settings,string stage)
+    internal void RegisterJobResource(string id,string resource,SqlSettings settings,string stage)
     {
-        var job=GetJob(id) ?? throw new InvalidOperationException("Задание копирования не найдено.");
+        var job=GetJob(id) ?? throw new InvalidOperationException("Задание не найдено.");
         using var db=Open();
         using var cmd=db.CreateCommand();
         cmd.CommandText="""
             UPDATE workflow_jobs SET resource_name=$file,request=$request,stage=$stage
             WHERE id=$id AND status='Running' AND resource_name IS NULL
             """;
-        cmd.Parameters.AddWithValue("$file",filename);
+        cmd.Parameters.AddWithValue("$file",resource);
         cmd.Parameters.AddWithValue("$request",JsonSerializer.Serialize(job.Request with {Settings=settings}));
         cmd.Parameters.AddWithValue("$stage",stage);
         cmd.Parameters.AddWithValue("$id",id);
-        if (cmd.ExecuteNonQuery()!=1) throw new InvalidOperationException("Не удалось зарегистрировать временный .bak.");
+        if (cmd.ExecuteNonQuery()!=1) throw new InvalidOperationException("Не удалось зарегистрировать временный ресурс задания.");
     }
     public void ClearResource(string id)
     {

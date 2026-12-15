@@ -272,7 +272,7 @@ function settingsPage() {
           <div class="field"><label for="ibcmd-sql-password">Пароль отдельного SQL-пользователя</label><input id="ibcmd-sql-password" name="ibcmdSqlPassword" type="password" maxlength="1024" autocomplete="new-password" placeholder="${dt.sqlPasswordConfigured ? "Сохранён · оставьте пустым" : "Пароль SQL Server"}"></div>
           <div class="field"><label for="ibcmd-timeout">Таймаут загрузки, минут</label><input id="ibcmd-timeout" name="ibcmdTimeoutMinutes" type="number" min="1" max="1440" value="${esc(dt.timeoutMinutes ?? 360)}"></div>
         </div>
-        <p class="muted">Перед загрузкой .dt целевая SQL-база удаляется. IBCMD создаёт новую базу через infobase create --restore. Нужны только SQL-логин и пароль с правом создания баз. Если создание завершится ошибкой, прежняя база будет утрачена. Остановите фоновые задания и новые подключения 1С.</p>
+        <p class="muted">Перед загрузкой .dt целевая SQL-база удаляется. IBCMD загружает архив под служебным именем. Основной SQL-логин DevRefresh должен иметь право переименовать созданную базу и удалить её при сбое. Если создание завершится ошибкой, прежняя база будет утрачена. Остановите фоновые задания и новые подключения 1С.</p>
         <button type="button" class="button" data-action="test-ibcmd">Проверить IBCMD</button>
         <hr class="divider"><h3>Кластер 1С для подмены домена</h3>
         <div class="form-grid">

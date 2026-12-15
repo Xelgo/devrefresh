@@ -80,7 +80,11 @@ public sealed class IbcmdCreateSqlTests
         await using var fixture=new SqlFixture();await fixture.Create(true);
         using var app=new Factory();using var initialize=app.Client();
         var job=await RunJob(app,fixture,true);Assert.True(job.Status=="Succeeded",job.Error);
+        Assert.Null(job.ResourceName);
         await using var db=await fixture.Open(fixture.Database);
+        Assert.Equal(0,await RestoreSql.Scalar<int>(db,$"SELECT COUNT(*) FROM sys.databases WHERE name={RestoreSql.L(DevCreation.StageName(job.Id))}"));
+        Assert.Contains(app.Services.GetRequiredService<Store>().GetExecutionReport(job.Id)!.Stages,
+            stage=>stage.Name=="Переименование загруженной SQL-базы");
         Assert.Equal(0,await RestoreSql.Scalar<int>(db,"SELECT COUNT(*) FROM sys.tables WHERE name='DevRefreshOldDatabaseMarker'"));
         Assert.Equal(1,await RestoreSql.Scalar<int>(db,"SELECT COUNT(*) FROM sys.tables WHERE name='Config'"));
         Assert.Empty(Directory.EnumerateFiles(app.DirectoryPath,"*.bak",SearchOption.AllDirectories));
@@ -99,6 +103,9 @@ public sealed class IbcmdCreateSqlTests
         var job=await RunJob(app,fixture,false);
         Assert.Equal("Failed",job.Status);Assert.Null(job.ReadyAt);
         Assert.True(Directory.Exists(Path.Combine(app.DirectoryPath,"ibcmd","dt-"+job.Id)));
+        Assert.Null(job.ResourceName);
+        await using var master=await fixture.Open();
+        Assert.Equal(0,await RestoreSql.Scalar<int>(master,$"SELECT COUNT(*) FROM sys.databases WHERE name IN ({RestoreSql.L(fixture.Database)},{RestoreSql.L(DevCreation.StageName(job.Id))})"));
         Assert.Null(job.Result);
     }
     [IbcmdSqlFact]

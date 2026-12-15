@@ -27,29 +27,53 @@ public sealed partial class WorkflowService
         var root=dt.WorkingDirectory.Length>0?dt.WorkingDirectory:Path.Combine(dataPath,"ibcmd");
         var work=Path.Combine(root,"dt-"+job.Id);
         if(Directory.Exists(work))throw new InputException("Рабочий каталог этого задания IBCMD уже существует. Создайте новое задание.");
-        var launch=ibcmd.Prepare(settings,target,archive,work,version);
+        var stage=DevCreation.StageName(job.Id);
+        var launch=ibcmd.Prepare(settings,job.Id,archive,work);
         await ibcmd.CheckCreatePermission(settings,launch,token);
         Directory.CreateDirectory(work);
         progress("Проверка базы назначения и соединений");
         await using var owner=await sql.Open(settings,token:token);
         if(!await DatabaseCopy.TryRefreshLock(owner,target,"Exclusive",token))
             throw new InputException("База уже обновляется или используется как источник копирования.");
+        if(await RestoreSql.Scalar<int>(owner,$"SELECT COUNT(*) FROM sys.databases WHERE name={RestoreSql.L(stage)}",token)!=0)
+            throw new InputException("Служебное имя SQL-базы занято. Целевая база не удалена.");
         if(await RestoreSql.Scalar<int>(owner,$"SELECT COUNT(*) FROM sys.databases WHERE name={RestoreSql.L(target)} AND database_id>4 AND source_database_id IS NULL AND state=0",token)!=1)
             throw new InputException("База назначения не существует, недоступна или является снимком.");
         if(!job.Request.ConfirmDisconnect && await sql.Sessions(settings,target,token)>0)
             throw new InputException("В базе есть соединения. Подтвердите их завершение.");
-        var touched=false;var dropped=false;var holdClosed=false;
+        var reopen=false;var dropped=false;var holdClosed=false;
         try
         {
             progress("Удаление целевой SQL-базы перед созданием из .dt");
             if(job.Request.Selection is {} selection)McpPlans.ValidateSelection(store,configuration,target,selection);
-            touched=true;
+            reopen=true;
             await RestoreSql.Execute(owner,$"ALTER DATABASE {RestoreSql.Q(target)} SET SINGLE_USER"+
                 (job.Request.ConfirmDisconnect?" WITH ROLLBACK IMMEDIATE":" WITH NO_WAIT")+
                 $"; DROP DATABASE {RestoreSql.Q(target)};",token);
             dropped=true;
-            progress("Создание базы из .dt через IBCMD");
-            await ibcmd.Execute(launch,token);
+            reopen=false;
+            const string loading="Загрузка .dt через IBCMD под служебным именем";
+            progress(loading);
+            store.RegisterJobResource(job.Id,stage,settings,loading);
+            try
+            {
+                await ibcmd.Execute(launch,token);
+                progress("Переименование загруженной SQL-базы");
+                // MODIFY NAME fails if another database has claimed the target. Never drop it.
+                await RestoreSql.Execute(owner,$"ALTER DATABASE {RestoreSql.Q(stage)} MODIFY NAME={RestoreSql.Q(target)};",token);
+                reopen=true;
+            }
+            catch
+            {
+                // Cleanup uses its own deadline even when the caller cancelled the restore.
+                try { await CleanupStage(job with {ResourceName=stage,Request=job.Request with {Settings=settings}}); }
+                catch(Exception cleanupError)
+                {
+                    logger.LogWarning(cleanupError,"Отложена очистка SQL-базы {Stage} задания {JobId}",stage,job.Id);
+                }
+                throw;
+            }
+            store.ClearResource(job.Id);
             await OpenDeveloperAccess(owner,target,job.Request.ConfirmDisconnect,token);
             RestoreOperationResult[] operations;
             await using(var restored=await sql.Open(settings,target,token))
@@ -73,7 +97,7 @@ public sealed partial class WorkflowService
         }
         finally
         {
-            if(touched && !holdClosed)
+            if(reopen && !holdClosed)
             {
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 try

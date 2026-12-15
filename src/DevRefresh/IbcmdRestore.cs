@@ -25,11 +25,11 @@ public sealed class IbcmdRestore(SettingsService settingsService,IDataProtection
         return version;
     }
 
-    internal IbcmdLaunch Prepare(SqlSettings settings,string database,string? archive,string workingDirectory,Version version,string? creationId=null)
+    internal IbcmdLaunch Prepare(SqlSettings settings,string jobId,string? archive,string workingDirectory)
     {
-        if(creationId is null ? Rules.ParseDatabase(database,settings) is null :
-            !Guid.TryParseExact(creationId,"N",out _) || database!=DevCreation.StageName(creationId))
+        if(!Guid.TryParseExact(jobId,"N",out _))
             throw new InputException("Некорректная база назначения IBCMD.");
+        var database=DevCreation.StageName(jobId);
         if(archive is not null && DtRestoreConfiguration.UnavailableReason(settings) is {} reason)throw new InputException(reason);
         var dt=settings.DtRestore!;
         var protector=protection.CreateProtector(DtRestoreConfiguration.PasswordPurpose);
@@ -75,9 +75,8 @@ public sealed class IbcmdRestore(SettingsService settingsService,IDataProtection
     internal async Task Execute(IbcmdLaunch launch,CancellationToken token)
     {
         var result=await runner.Run(launch.Start,launch.SqlPassword,launch.Timeout,
-            [launch.SqlPassword],token);
+            [launch.SqlPassword],token,outputFallback:DevRas.ConsoleFallback);
         if(result.ExitCode!=0)
-            throw new InputException($"IBCMD завершил создание базы с кодом {result.ExitCode}. Проверьте учётные данные, версию платформы и монопольный доступ 1С. "+
-                result.Output);
+            throw new InputException($"IBCMD завершился с кодом {result.ExitCode}. "+result.Output);
     }
 }

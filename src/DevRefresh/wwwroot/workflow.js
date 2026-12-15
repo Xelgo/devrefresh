@@ -483,7 +483,7 @@ function syncRefreshSource(form) {
   form.querySelector("#refresh-database-source").hidden = !copy;
   form.querySelector("#refresh-publish-notice").textContent = copy
     ? "DevRefresh создаст временный .bak базы-источника, восстановит его в выбранную базу и удалит файл."
-    : dt ? `.dt удаляет целевую SQL-базу, затем IBCMD создаёт новую базу из архива. Прежние данные будут утрачены даже при ошибке создания. ${options.dtBackup ? `Архив: ${options.dtBackup.name}.` : "Свежий архив будет выбран при запуске задания."}`
+    : dt ? `DevRefresh удалит целевую SQL-базу. IBCMD загрузит .dt под служебным именем, затем DevRefresh вернёт исходное имя. Прежние данные будут утрачены даже при ошибке создания. ${options.dtBackup ? `Архив: ${options.dtBackup.name}.` : "Свежий архив будет выбран при запуске задания."}`
     : shrink ? "В базу назначения заливается готовая копия, подготовленная по профилю администратора."
     : options.backupUnavailableReason || "Бэкап восстанавливается в базу назначения с сохранением записей. DevRefresh переведёт базу в SIMPLE и освободит неиспользуемое место в файлах.";
   const hasSource = copy ? Boolean(source.value) : available[mode.value];
