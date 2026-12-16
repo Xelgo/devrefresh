@@ -83,27 +83,27 @@ public static class WorkflowEndpoints
             var job=store.CreateJob("analysis",sessions.Current(context)!.Name,backup.SourceKey,null,new(settings,backup.Name,null,[],false,false));jobs.Enqueue(job);
             return Results.Accepted("/api/jobs/"+job.Id,job.Public());
         });
-        app.MapGet("/api/admin/reduction/analyses/{id}",(string id,Store store,WorkflowService jobs)=>
+        app.MapGet("/api/admin/reduction/analyses/{id}",async(string id,Store store,WorkflowService jobs,CancellationToken token)=>
         {
             var job=store.GetJob(id);if(job is null||job.Kind!="analysis"||job.Status!="Succeeded")throw new InputException("Анализ ещё не завершён.");
-            var data=jobs.ReadAnalysis(id);
+            var data=await jobs.ReadAnalysis(id,token);
             return Results.Ok(new {data.Id,data.SourceKey,data.BackupName,data.Configuration,data.ConfigurationVersion,data.AnalyzedAt,data.Warnings,
                 Tables=data.Tables.Select(t=>new {t.Key,t.LogicalName,t.Schema,t.Table,t.Kind,t.RootKey,t.Role,t.CanSelect,t.Reason,t.DateColumn,t.DateParentKey,t.YearOffset,t.Rows,t.DataMB,t.IndexMB,t.UsedMB,t.ReservedMB})});
         });
-        app.MapPut("/api/admin/reduction/profiles/{source}",(string source,ProfileInput input,HttpContext context,Store store,SessionService sessions,WorkflowService jobs)=>
+        app.MapPut("/api/admin/reduction/profiles/{source}",async(string source,ProfileInput input,HttpContext context,Store store,SessionService sessions,WorkflowService jobs,CancellationToken token)=>
         {
             source=WorkflowRules.Source(source);var job=store.GetJob(input.AnalysisId);
             if(job is null||job.Status!="Succeeded"||job.Kind!="analysis"||job.SourceKey!=ResolveBackupType(store,source))
                 throw new InputException("Выберите завершённый анализ бэкапа, соответствующего этому типу Dev-базы.");
-            var analysis=jobs.ReadAnalysis(input.AnalysisId);var rules=WorkflowRules.ValidateSelection(analysis,input.Rules);
+            var analysis=await jobs.ReadAnalysis(input.AnalysisId,token);var rules=WorkflowRules.ValidateSelection(analysis,input.Rules);
             var profile=new ReductionProfile(source,input.AnalysisId,analysis.BackupName,Guid.NewGuid().ToString("N"),rules,DateTimeOffset.UtcNow.ToString("O"),sessions.Current(context)!.Name);
             store.SaveProfile(profile);return Results.Ok(profile);
         });
-        app.MapPost("/api/admin/reduction/preview",(ProfileInput input,HttpContext context,Store store,SessionService sessions,WorkflowService jobs)=>
+        app.MapPost("/api/admin/reduction/preview",async(ProfileInput input,HttpContext context,Store store,SessionService sessions,WorkflowService jobs,CancellationToken token)=>
         {
             var job=store.GetJob(input.AnalysisId);
             if(job is null||job.Kind!="analysis"||job.Status!="Succeeded")throw new InputException("Завершённый анализ не найден.");
-            var analysis=jobs.ReadAnalysis(input.AnalysisId);var rules=WorkflowRules.ValidateSelection(analysis,input.Rules);
+            var analysis=await jobs.ReadAnalysis(input.AnalysisId,token);var rules=WorkflowRules.ValidateSelection(analysis,input.Rules);
             var settings=store.GetSettings()??throw new InputException("Не настроено подключение.");
             var profile=new ReductionProfile(job.SourceKey,job.Id,analysis.BackupName,"preview",rules,DateTimeOffset.UtcNow.ToString("O"),sessions.Current(context)!.Name);
             var preview=store.CreateJob("preview",profile.UpdatedBy,job.SourceKey,null,new(settings,analysis.BackupName,profile,rules,true,false));
@@ -118,7 +118,7 @@ public static class WorkflowEndpoints
         });
         app.MapGet("/api/refresh/options",async(string database,HttpContext context,SessionService sessions,RefreshOperations refresh,CancellationToken token)=>
             Results.Ok(await refresh.Options(database,sessions.Current(context)!,token)));
-        app.MapPost("/api/refresh/estimate",(ReductionEstimateInput input,HttpContext context,Store store,SessionService sessions,WorkflowService jobs)=>
+        app.MapPost("/api/refresh/estimate",async(ReductionEstimateInput input,HttpContext context,Store store,SessionService sessions,WorkflowService jobs,CancellationToken token)=>
         {
             var parsed=Authorize(input.Database,sessions.Current(context)!,app.Configuration,store.GetSettings(),store);
             var profile=store.GetProfile(parsed.SourceKey);
@@ -127,7 +127,7 @@ public static class WorkflowEndpoints
                 throw new InputException("Выберите другую Dev-базу того же типа.");
             if(input.SourceDatabase is null && !WorkflowRules.ProfileMatchesBackup(profile,ResolveBackupType(store,parsed.SourceKey)))
                 throw new InputException("Источник бэкапа изменился. Администратору нужно обновить профиль сокращения.");
-            var analysis=jobs.ReadAnalysis(profile.AnalysisId);
+            var analysis=await jobs.ReadAnalysis(profile.AnalysisId,token);
             var rules=WorkflowRules.ValidateSelection(analysis,input.Rules,profile.Rules.Select(r=>r.Key).ToHashSet(StringComparer.Ordinal));
             return Results.Ok(ReductionEstimator.Calculate(analysis,rules));
         });

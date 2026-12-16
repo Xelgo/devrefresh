@@ -18,7 +18,7 @@ public sealed class ReductionSchemaTests
         "Synthetic","1",0,StructureAnalyzer.Signature(tables),tables,[],"");
     static readonly ReductionRule[] Selected=[new("selected","2025-01-01")];
 
-    static void ValidateSavedProfile(AnalysisData original,AnalysisData fresh,ReductionRule[] rules,ReductionRule[]? profileRules=null)
+    static async Task ValidateSavedProfile(AnalysisData original,AnalysisData fresh,ReductionRule[] rules,ReductionRule[]? profileRules=null)
     {
         using var app=new Factory();
         var store=app.Services.GetRequiredService<Store>();
@@ -27,18 +27,18 @@ public sealed class ReductionSchemaTests
         File.WriteAllText(Path.Combine(folder,original.Id+".json"),JsonSerializer.Serialize(original));
         var profile=new ReductionProfile("test",original.Id,"test.bak","saved",profileRules??rules,"","admin");
         var job=store.CreateJob("shrink-build","admin","test",null,new(settings,"test.bak",profile,rules,true,false));
-        app.Services.GetRequiredService<WorkflowService>().ValidateProfile(job,fresh);
+        await app.Services.GetRequiredService<WorkflowService>().ValidateProfile(job,fresh,CancellationToken.None);
     }
 
     [Fact]
-    public void ExistingProfileAcceptsNewVersionAndChangesOutsideTheActualSelection()
+    public async Task ExistingProfileAcceptsNewVersionAndChangesOutsideTheActualSelection()
     {
         var original=Analysis(Register(),Register("unselected"),Register("settings","Settings","selected"));
         var fresh=Analysis(Register(),AddColumn(Register("unselected")),AddColumn(Register("settings","Settings","selected")),Register("new"))
             with{ConfigurationVersion="2"};
         Assert.NotEqual(original.SchemaSignature,fresh.SchemaSignature);
-        ValidateSavedProfile(original,fresh,Selected,[..Selected,new("unselected","2025-01-01")]);
-        ValidateSavedProfile(original,Analysis(Register()) with{ConfigurationVersion="3"},Selected);
+        await ValidateSavedProfile(original,fresh,Selected,[..Selected,new("unselected","2025-01-01")]);
+        await ValidateSavedProfile(original,Analysis(Register()) with{ConfigurationVersion="3"},Selected);
     }
 
     [Theory]
@@ -50,7 +50,7 @@ public sealed class ReductionSchemaTests
     [InlineData("mapping")]
     [InlineData("physical-table")]
     [InlineData("missing")]
-    public void ChangesToASelectedTableRejectTheSavedProfileAndNameTheObject(string change)
+    public async Task ChangesToASelectedTableRejectTheSavedProfileAndNameTheObject(string change)
     {
         var original=Analysis(Register());var table=Register();
         var changed=change switch
@@ -65,7 +65,7 @@ public sealed class ReductionSchemaTests
             _=>table
         };
         var fresh=change=="missing"?Analysis():Analysis(changed);
-        var error=Assert.Throws<InputException>(()=>ValidateSavedProfile(original,fresh,Selected));
+        var error=await Assert.ThrowsAsync<InputException>(()=>ValidateSavedProfile(original,fresh,Selected));
         Assert.Contains("selected",error.Message);
         Assert.Contains("Обновите профиль сокращения",error.Message);
         Assert.Contains("База разработчика не изменена",error.Message);
@@ -116,20 +116,20 @@ public sealed class ReductionSchemaTests
     }
 
     [Fact]
-    public void RowCountsSizesAndColumnOrderDoNotMakeTheProfileStale()
+    public async Task RowCountsSizesAndColumnOrderDoNotMakeTheProfileStale()
     {
         var table=Register();var original=Analysis(table);
         var fresh=Analysis(table with{Rows=1_000_000,UsedMB=100,Columns=table.Columns.Reverse().ToArray()})
             with{ConfigurationVersion="new",SchemaSignature="different-global-signature"};
-        ValidateSavedProfile(original,fresh,Selected);
-        ValidateSavedProfile(original,Analysis(Register("entirely_new")),[]);
+        await ValidateSavedProfile(original,fresh,Selected);
+        await ValidateSavedProfile(original,Analysis(Register("entirely_new")),[]);
     }
 
     [Fact]
-    public void DifferentConfigurationsAndRulesOutsideTheProfileAreStillRejected()
+    public async Task DifferentConfigurationsAndRulesOutsideTheProfileAreStillRejected()
     {
         var original=Analysis(Register(),Register("other"));
-        Assert.Throws<InputException>(()=>ValidateSavedProfile(original,original with{Configuration="Different"},Selected));
-        Assert.Throws<InputException>(()=>ValidateSavedProfile(original,original,[new("other","2025-01-01")],Selected));
+        await Assert.ThrowsAsync<InputException>(()=>ValidateSavedProfile(original,original with{Configuration="Different"},Selected));
+        await Assert.ThrowsAsync<InputException>(()=>ValidateSavedProfile(original,original,[new("other","2025-01-01")],Selected));
     }
 }

@@ -1,4 +1,4 @@
-# DevRefresh 0.2.74 — служба Windows x64
+# DevRefresh 0.2.75 — служба Windows x64
 
 ## Быстрый запуск на другом сервере
 

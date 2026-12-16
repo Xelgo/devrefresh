@@ -11,7 +11,8 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
     private readonly Channel<bool> queueSignal=Channel.CreateBounded<bool>(new BoundedChannelOptions(1)
         {SingleReader=true,FullMode=BoundedChannelFullMode.DropWrite});
     private readonly string dataPath=Path.GetFullPath(configuration["DataDirectory"]??"App_Data",environment.ContentRootPath);
-    private readonly Dictionary<string,AnalysisData> analysisCache=new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim analysisRead = new(1, 1);
+    private (string Id, WeakReference<AnalysisData> Value)? lastAnalysis;
     private readonly object shrinkFiles=new();
     private readonly object dispatchGate=new();
     private bool pausedForUpdate;
@@ -37,24 +38,46 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
         lock (dispatchGate) pausedForUpdate=false;
         SignalQueue();
     }
-    public AnalysisData ReadAnalysis(string id)
+    public async Task<AnalysisData> ReadAnalysis(string id, CancellationToken token)
     {
         if(!Guid.TryParseExact(id,"N",out _))throw new InputException("Некорректный идентификатор анализа.");
-        lock(analysisCache)if(analysisCache.TryGetValue(id,out var cached))return cached;
-        var path=Path.Combine(dataPath,"analyses",id+".json");
-        if(!File.Exists(path))throw new InputException("Завершённый анализ не найден.");
-        var value=JsonSerializer.Deserialize<AnalysisData>(File.ReadAllText(path))!;
-        var versions=Array.FindIndex(value.Tables,table=>table.Key==WorkflowRules.ObjectVersionsRegister &&
-            table.Reason=="Обязательная полная очистка при каждой актуализации.");
-        if (versions>=0 && value.Tables[versions].Keys.Length>0)
-            value.Tables[versions]=value.Tables[versions] with {CanSelect=true,Reason=null,DateColumn=null};
-        lock(analysisCache){if(analysisCache.Count>=2)analysisCache.Remove(analysisCache.Keys.First());analysisCache[id]=value;}
-        return value;
+        // Coalesce concurrent reads without keeping an entire schema alive between requests.
+        await analysisRead.WaitAsync(token);
+        try
+        {
+            if (lastAnalysis is { } last && last.Id == id && last.Value.TryGetTarget(out var cached))
+                return cached;
+
+            var path = Path.Combine(dataPath, "analyses", id + ".json");
+            if (!File.Exists(path)) throw new InputException("Завершённый анализ не найден.");
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var value = await JsonSerializer.DeserializeAsync<AnalysisData>(stream, cancellationToken: token)
+                ?? throw new InputException("Файл анализа пуст.");
+            var versions=Array.FindIndex(value.Tables,table=>table.Key==WorkflowRules.ObjectVersionsRegister &&
+                table.Reason=="Обязательная полная очистка при каждой актуализации.");
+            if (versions>=0 && value.Tables[versions].Keys.Length>0)
+                value.Tables[versions]=value.Tables[versions] with {CanSelect=true,Reason=null,DateColumn=null};
+            lastAnalysis = (id, new WeakReference<AnalysisData>(value));
+            return value;
+        }
+        finally { analysisRead.Release(); }
     }
-    private void SaveAnalysis(AnalysisData value)
+
+    internal async Task SaveAnalysis(AnalysisData value, CancellationToken token)
     {
-        var folder=Path.Combine(dataPath,"analyses");Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder,value.Id+".json"),JsonSerializer.Serialize(value));
+        var folder = Path.Combine(dataPath, "analyses");
+        Directory.CreateDirectory(folder);
+        var temporary = Path.Combine(folder, value.Id + ".tmp");
+        try
+        {
+            await using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None,
+                4096, FileOptions.Asynchronous))
+                await JsonSerializer.SerializeAsync(stream, value, cancellationToken: token);
+            token.ThrowIfCancellationRequested();
+            File.Move(temporary, Path.Combine(folder, value.Id + ".json"));
+        }
+        finally { File.Delete(temporary); }
     }
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -375,12 +398,12 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
                 var analysis=await analyzer.Analyze(settings,stage,job.Id,job.SourceKey,job.Request.BackupName,token,includePeriodStatistics:job.Kind=="analysis");
                 if(job.Kind=="preview")
                 {
-                    ValidateProfile(job,analysis);
+                    await ValidateProfile(job,analysis,token);
                     return new(await executor.Apply(settings,stage,analysis,job.Request.Rules,true,Progress,token,previewOnly:true,
                         liveProgress:LiveProgress,measureTable:timing.MeasureTable,recordStage:timing.ChangeStage,jobId:job.Id));
                 }
                 Progress("Сохранение анализа");
-                SaveAnalysis(analysis);
+                await SaveAnalysis(analysis,token);
                 return new(new {AnalysisId=job.Id,analysis.Configuration,analysis.ConfigurationVersion,TableCount=analysis.Tables.Length,
                     UsedMB=analysis.Tables.Sum(t=>t.UsedMB),Warnings=analysis.Warnings,TemporaryDatabaseDeleted=true});
             }
@@ -704,7 +727,7 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
         long? expectedUsedBytes=null;
         progress("Чтение структуры восстановленной базы");
         var analysis=await analyzer.Analyze(settings,database,job.Id,job.SourceKey,job.Request.BackupName,token);
-        ValidateProfile(job,analysis);
+        await ValidateProfile(job,analysis,token);
         var reduction=await executor.Apply(settings,database,analysis,job.Request.Rules,job.Request.Shrink,progress,token,
             liveProgress:liveProgress,measureTable:timing.MeasureTable,recordStage:timing.ChangeStage,jobId:job.Id,
             cleanBinaryData:true);
@@ -729,11 +752,11 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
         }
     }
 
-    internal void ValidateProfile(WorkflowJob job,AnalysisData analysis)
+    internal async Task ValidateProfile(WorkflowJob job,AnalysisData analysis,CancellationToken token)
     {
         if(!job.Request.Shrink)return;
         var profile=job.Request.Profile??throw new InputException("Не найден профиль сокращения.");
-        var original=ReadAnalysis(profile.AnalysisId);
+        var original=await ReadAnalysis(profile.AnalysisId,token);
         var allowed=profile.Rules.Select(r=>r.Key).ToHashSet(StringComparer.Ordinal);
         WorkflowRules.ValidateSelection(original,job.Request.Rules,allowed);
         if(ReductionSchema.Difference(original,analysis,job.Request.Rules) is {} difference)
