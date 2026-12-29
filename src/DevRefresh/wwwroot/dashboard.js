@@ -4,7 +4,7 @@ const dashboard = { jobs: [], timer: null, generation: 0, controller: null, erro
   renderedHost: null, renderedKey: null, user: null, serverOffset: 0, visibleForMs: 300000, inventoryDone: new Set() };
 const dashboardActive = job => job.status === "Queued" || job.status === "Running";
 const dashboardTerminal = job => ["Succeeded", "Failed", "Interrupted"].includes(job.status);
-const dashboardTitle = kind => ({ "domain-change": "Замена домена", refresh: "Восстановление", analysis: "Анализ бэкапа", preview: "Проверка плана",
+const dashboardTitle = kind => ({ "user-check": "Проверка пользователей 1С", "domain-change": "Замена домена", refresh: "Восстановление", analysis: "Анализ бэкапа", preview: "Проверка плана",
   "create-dev-database": "Создание Dev-базы" }[kind] || kind);
 const dashboardStatus = status => ({ Scheduled: "Запланировано", Queued: "В очереди", Running: "Выполняется", Succeeded: "Завершено", Failed: "Ошибка", Interrupted: "Прервано" }[status] || status);
 const backgroundLabel = status => ({

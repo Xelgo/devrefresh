@@ -31,22 +31,42 @@ test("domain tab shows selectable databases, results and log only when complete"
 
 test("domain form requires confirmation and submits the selected existing database only", async () => {
   const ctx=fixture(), sent=[];
-  const form={elements:{database:{value:"BP_dev_A"},targetDomain:{value:" CORP "}}};
-  const controls={isConnected:true,querySelector:()=>form}, history={isConnected:true};
+  const form={getAttribute:()=>null,elements:{database:{value:"BP_dev_A"},targetDomain:{value:" CORP "}}};
+  const pause={}, restore={}, status={}, run={};
+  const controls={isConnected:true,querySelector:id=>({"form":form,"#users-pause":pause,"#users-restore":restore,"#users-status":status}[id] || run)}, history={isConnected:true};
   const content={querySelector:id=>({"#domain-controls":controls,"#domain-history":history}[id] || {})};
   ctx.document.querySelector=()=>content;
+  const jobs=[];
   ctx.api=async (url,options)=>{
     if (options) {sent.push([url,JSON.parse(options.body)]);return sent[0][1];}
-    return url.endsWith("/databases")?{cluster:"host",databases:["bp_dev_a"]}:[];
+    return url.endsWith("/databases")?{cluster:"host",databases:["bp_dev_a"]}:jobs;
   };
   ctx.busy=(_form,work)=>work();
   ctx.result=()=>{};
+  ctx.toast=()=>{};
   ctx.window={confirm:()=>false};
   await ctx.loadDomainChanges();
   const submit=()=>form.onsubmit({preventDefault(){}});
   submit();
+  pause.onclick();
   assert.equal(sent.length,0);
+  assert.equal(restore.disabled,true);
   ctx.window.confirm=()=>true;
   submit();
   assert.deepEqual(sent,[["/api/admin/reduction/domain-changes",{database:"bp_dev_a",targetDomain:"CORP",confirmed:true}]]);
+  await new Promise(setImmediate);
+  jobs.push({kind:"user-check",id:"abc",target:"bp_dev_a",status:"Running",stage:"Пользователи временно убраны",result:{count:62,returnAt:"2026-12-29T12:20:00Z"}});
+  pause.onclick();
+  await new Promise(setImmediate);
+  assert.deepEqual(sent[1],["/api/admin/reduction/domain-changes/users/pause",{database:"bp_dev_a",confirmed:true}]);
+  assert.equal(restore.disabled,false);
+  assert.equal(pause.disabled,true);
+  assert.equal(run.disabled,true);
+  assert.match(status.textContent,/62/);
+  restore.onclick();
+  assert.deepEqual(sent[2],["/api/admin/reduction/domain-changes/users/abc/restore",{database:"bp_dev_a",confirmed:true}]);
+  await new Promise(setImmediate);
+  form.elements.database.value="other";
+  form.elements.database.oninput();
+  assert.equal(restore.disabled,true);
 });

@@ -54,6 +54,8 @@ public sealed class DomainChangeTests
         store.SaveSettings(new("server","windows","","protected-example","","",true,
             OneC:new("cluster:1541",platform)),"admin");
         Assert.Equal(HttpStatusCode.Forbidden,(await developer.GetAsync(PathPrefix)).StatusCode);
+        foreach (var url in new[]{"/users/pause", $"/users/{Guid.NewGuid():N}/restore"})
+            Assert.Equal(HttpStatusCode.Forbidden,(await developer.PostAsJsonAsync(PathPrefix+url,new UserCheckInput(Target,true))).StatusCode);
         var catalog = await admin.GetStringAsync(PathPrefix+"/databases");
         Assert.Contains(Target,catalog);
         Assert.DoesNotContain("prod",catalog);

@@ -23,4 +23,6 @@ public sealed class RestorePipelineExecutor(OneCDomainService oneC)
         Action<string> progress,Action<string> log,CancellationToken token) =>
         oneC.Apply(settings,[domain],target,id,progress,token,log:log);
     public Task RecoverPending()=>oneC.RecoverPending();
+    internal Task<int> PauseUsers(SqlSettings settings,string target,string id,Func<int,Task> wait,CancellationToken token) =>
+        oneC.PauseUsers(settings,target,id,wait,token);
 }

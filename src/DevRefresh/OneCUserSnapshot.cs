@@ -22,7 +22,7 @@ internal static class OneCUserSnapshot
         var columns=await RestoreSql.Query(db,"SELECT name FROM sys.columns WHERE object_id=OBJECT_ID("+RestoreSql.L(table)+") AND is_computed=0 ORDER BY column_id",token);
         return string.Join(",",columns.Select(row=>Q((string)row["name"]!)));
     }
-    public static async Task<int> SaveAndClear(SqlConnection db,string id,CancellationToken token)
+    public static async Task<int> SaveAndClear(SqlConnection db,string id,CancellationToken token,bool requireUsers=false)
     {
         var prefix=Prefix(id);var table=await Users(db,token);
         var users=Q(table.Schema)+"."+Q(table.Name);
@@ -37,6 +37,7 @@ internal static class OneCUserSnapshot
             """,token,tx);
         // 1C also stores an unnamed service row which is absent from the list of infobase users.
         int count = await RestoreSql.Scalar<int>(db, $"SELECT COUNT(*) FROM dbo.{Q(prefix+"_users")} WHERE [Name] <> N''", token, tx);
+        if(requireUsers && count==0)throw new InputException("Список пользователей 1С уже пуст. Изменений нет.");
         await tx.CommitAsync(token);
         return count;
     }

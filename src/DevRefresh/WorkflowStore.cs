@@ -185,7 +185,7 @@ public sealed partial class Store
     }
     public WorkflowJob? GetJob(string id)=>GetJobsInternal("WHERE id=$id",id).SingleOrDefault();
     internal WorkflowJob[] GetDomainChanges()=>GetJobsInternal(
-        "WHERE kind='domain-change' ORDER BY (status IN ('Running','Queued')) DESC, created_at DESC LIMIT 30",null);
+        "WHERE kind IN ('domain-change','user-check') ORDER BY (status IN ('Running','Queued')) DESC, created_at DESC LIMIT 30",null);
     public WorkflowJob[] GetJobs()=>GetJobsInternal("ORDER BY (status='Scheduled') DESC, CASE WHEN status='Scheduled' THEN scheduled_at END, created_at DESC LIMIT 100",null);
     public WorkflowJob[] GetDashboardJobs(DateTimeOffset now)=>GetJobsInternal(
         "WHERE status IN('Scheduled','Queued','Running') OR (status IN('Succeeded','Failed','Interrupted') AND julianday(updated_at)>julianday($since)) ORDER BY created_at DESC",
@@ -284,7 +284,7 @@ public sealed partial class Store
             UPDATE workflow_jobs
             SET status=CASE WHEN scheduled_at>$now THEN 'Scheduled' ELSE 'Running' END,
                 stage=CASE WHEN scheduled_at>$now THEN 'Ожидает времени запуска'
-                    WHEN kind='domain-change' THEN 'Проверка доступности базы'
+                    WHEN kind IN ('domain-change','user-check') THEN 'Проверка доступности базы'
                     WHEN json_extract(request,'$.SourceDatabase') IS NOT NULL THEN 'Проверка базы назначения и соединений'
                     ELSE 'Открытие резервного файла' END,
                 updated_at=$now,
@@ -356,6 +356,9 @@ public sealed partial class Store
                 background_error=CASE WHEN background_status='Running' THEN 'Приложение перезапущено во время освобождения места.' ELSE background_error END,
                 background_status=CASE WHEN background_status='Running' THEN 'Interrupted' ELSE background_status END
             WHERE status='Running' AND ready_at IS NOT NULL AND background_status IS NOT 'Queued';
+            UPDATE workflow_jobs SET status='Interrupted',stage='Ручная проверка прервана',
+                error='Служба перезапущена. Проверьте список пользователей. Повторной очистки не будет.',updated_at=$at
+            WHERE kind='user-check' AND status IN ('Queued','Running');
             UPDATE workflow_jobs SET status='Interrupted',stage='Требуется проверка после перезапуска',
                 error='Приложение перезапущено во время операции. Автоматический повтор восстановления не выполняется.',updated_at=$at
             WHERE status='Running' AND ready_at IS NULL;

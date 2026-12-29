@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
@@ -6,10 +7,13 @@ using Microsoft.Data.SqlClient;
 namespace DevRefresh;
 
 internal sealed record DomainChangeInput(string? Database, string? TargetDomain, bool Confirmed);
+internal sealed record UserCheckInput(string? Database, bool Confirmed);
 
 internal static class DomainChange
 {
     internal const string Kind = "domain-change";
+    internal const string UserCheck = "user-check";
+    internal const string Waiting = "Пользователи временно убраны";
     internal const string Check = "Проверка доступности базы";
 
     internal static string[] Targets(IEnumerable<SqlDatabaseInfo> databases, SqlSettings settings, Store store,
@@ -34,6 +38,31 @@ internal static class DomainChange
             return Results.Ok(new { Databases = databases, Cluster = settings.OneC?.ClusterAddress });
         });
         group.MapGet("", (Store store) => store.GetDomainChanges().Select(j => j.Public()));
+        group.MapPost("/users/pause", async (UserCheckInput input, Store store, ISqlGateway sql, IConfiguration config,
+            HttpContext context, SessionService sessions, WorkflowService jobs, CancellationToken token) =>
+        {
+            if (!input.Confirmed) throw new InputException("Подтвердите временную очистку пользователей.");
+            var settings = RequireSettings(store);
+            var actor = sessions.Current(context)!;
+            var target = input.Database?.Trim() ?? "";
+            var parsed = WorkflowEndpoints.Authorize(target, actor, config, settings, store);
+            if (!Targets(await sql.List(settings, token), settings, store, config).Contains(target))
+                throw new InputException("Выберите доступную Dev-базу из списка.");
+            if (settings.OneC is null) throw new InputException("Настройте кластер 1С.");
+            var job = store.CreateJob(UserCheck, actor.Name, parsed.SourceKey, target,
+                new(settings, "", null, [], false, false));
+            jobs.Enqueue(job);
+            return Results.Accepted("/api/jobs/" + job.Id, job.Public());
+        });
+        group.MapPost("/users/{id:guid}/restore", (Guid id, UserCheckInput input, Store store,
+            HttpContext context, SessionService sessions, WorkflowService jobs) =>
+        {
+            var job = store.GetJob(id.ToString("N"));
+            if (!input.Confirmed || job is not { Kind: UserCheck, Status: "Running", Stage: Waiting } ||
+                job.Target != input.Database || !jobs.ReturnUsers(job.Id, sessions.Current(context)!.Name))
+                throw new InputException("Нет ожидающего возврата для этой базы. Обновите список запусков.");
+            return Results.Accepted("/api/jobs/" + job.Id, new { job.Id });
+        });
         group.MapPost("", async (DomainChangeInput input, Store store, ISqlGateway sql, IConfiguration config,
             HttpContext context, SessionService sessions, WorkflowService jobs, CancellationToken token) =>
         {
@@ -55,7 +84,7 @@ internal static class DomainChange
         group.MapGet("/{id:guid}/log", (Guid id, Store store, HttpContext context) =>
         {
             var job = store.GetJob(id.ToString("N"));
-            if (job is not { Kind: Kind } || job.Status is "Running" or "Queued") return Results.NotFound();
+            if (job is not { Kind: Kind or UserCheck } || job.Status is "Running" or "Queued") return Results.NotFound();
             context.Response.Headers.CacheControl = "no-store";
             var text = Report(job, store.GetExecutionReport(job.Id));
             return Results.File(Encoding.UTF8.GetBytes("\uFEFF" + text), "text/plain; charset=utf-8",
@@ -78,6 +107,9 @@ internal static class DomainChange
             OperationCanceledException => "Выполнение прервано",
             OneCRecoveryException => "Ошибка восстановления пользователей",
             _ when text.Contains("10054") => "Разрыв TCP-соединения с SQL Server (10054)",
+            _ when text.StartsWith("Список пользователей 1С уже пуст") => "Исходный список пользователей пуст",
+            _ when text.StartsWith("Найдена незавершённая копия") => "Есть незавершённая копия пользователей",
+            _ when text.StartsWith("Время ожидания запуска истекло") => "Истекло время ожидания ручной проверки",
             _ when text.StartsWith("База используется другим заданием") => "База занята другим заданием",
             _ when text.StartsWith("Настройки SQL или 1С изменились") => "Настройки изменились после постановки в очередь",
             _ when text.StartsWith("База недоступна для изменения") => "Проверка доступности SQL-базы не пройдена",
@@ -99,8 +131,8 @@ internal static class DomainChange
     internal static string Report(WorkflowJob job, WorkflowExecutionReport? report)
     {
         var log = new StringBuilder()
-            .AppendLine($"DevRefresh {typeof(DomainChange).Assembly.GetName().Version} | Замена домена | {job.Id}")
-            .AppendLine($"База: {job.Target} | Домен: {job.Request.TargetDomain}")
+            .AppendLine($"DevRefresh {typeof(DomainChange).Assembly.GetName().Version} | {(job.Kind==UserCheck?"Проверка пользователей 1С":"Замена домена")} | {job.Id}")
+            .AppendLine($"База: {job.Target}" + (job.Kind==UserCheck?"":$" | Домен: {job.Request.TargetDomain}"))
             .AppendLine($"Постановка в очередь: {job.CreatedAt} | Завершение: {job.UpdatedAt}")
             .AppendLine($"Статус: {job.Status} | Этап: {job.Stage}");
         foreach (var line in report?.DomainLog ?? []) log.AppendLine(line);
@@ -111,6 +143,54 @@ internal static class DomainChange
 
 public sealed partial class WorkflowService
 {
+    private readonly DateTimeOffset serviceStarted = DateTimeOffset.UtcNow;
+    private readonly ConcurrentDictionary<string,TaskCompletionSource<string>> userChecks = new();
+
+    internal bool ReturnUsers(string id, string actor) =>
+        userChecks.TryGetValue(id, out var pending) && pending.TrySetResult(actor);
+
+    private async Task<RunResult> CheckUsers(WorkflowJob job, SqlSettings settings, string target,
+        Action<string> stage, Action<string> log, CancellationToken token)
+    {
+        // Do not start an interactive check from a previous process or after a long queue wait.
+        var created = DateTimeOffset.Parse(job.CreatedAt);
+        if (created < serviceStarted || DateTimeOffset.UtcNow - created > TimeSpan.FromSeconds(30))
+            throw new InputException("Время ожидания запуска истекло. Повторите ручную проверку.");
+
+        stage("Сохранение пользователей 1С");
+        var manual = false;
+        async Task WaitForReturn(int count)
+        {
+            var signal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!userChecks.TryAdd(job.Id,signal)) throw new InputException("Проверка уже запущена.");
+            try
+            {
+                var duration = TimeSpan.FromMinutes(5);
+                var deadline = DateTimeOffset.UtcNow + duration;
+                log($"Сохранено пользователей: {count}. Автовозврат: {deadline:O}.");
+                store.UpdateJob(job.Id,"Running","Подготовка ручной проверки",new {Count=count,ReturnAt=deadline});
+                stage(DomainChange.Waiting);
+                try
+                {
+                    var actor = await signal.Task.WaitAsync(duration, token);
+                    manual = true;
+                    store.Audit(actor,"user-check.return",$"Запрошен возврат пользователей для {target}, задание {job.Id}.");
+                }
+                catch (TimeoutException) { log("Завершены 5 минут ручной проверки."); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { log("Служба останавливается."); }
+            }
+            finally
+            {
+                userChecks.TryRemove(job.Id,out _);
+                stage(manual ? "Возврат пользователей 1С" : "Автоматический возврат пользователей 1С");
+            }
+        }
+        var count = await pipelineExecutor.PauseUsers(settings,target,job.Id,WaitForReturn,token);
+        log($"Пользователи возвращены: {count}.");
+        return new(new {Count=count,Automatic=!manual}, CompletionStage:manual
+            ? "Пользователи возвращены" : "Пользователи возвращены автоматически");
+    }
+
     private async Task<RunResult> RunDomainChange(WorkflowJob job, WorkflowRunTiming timing,
         Action<string> progress, CancellationToken token)
     {
@@ -127,14 +207,10 @@ public sealed partial class WorkflowService
             var settings = DomainChange.RequireSettings(store);
             if (settings.Server != job.Request.Settings.Server || settings.OneC != job.Request.Settings.OneC)
                 throw new InputException("Настройки SQL или 1С изменились. Создайте новое задание.");
-            if (job.Target is not { } target || job.Request.TargetDomain is not { } domain ||
+            if (job.Target is not { } target ||
                 Rules.ParseDatabase(target, settings) is not { IsTestContour: false } parsed ||
                 parsed.SourceKey != job.SourceKey)
                 throw new InputException("Некорректные параметры замены домена.");
-            RestorePipelineRules.ValidateDomain(domain);
-            var client = OneCConfiguration.Require(settings);
-            var version = FileVersionInfo.GetVersionInfo(Path.Combine(client.PlatformDirectory, "1cv8.exe")).FileVersion;
-            Log($"1cv8.exe {version} | Таймаут {client.TimeoutSeconds} с | Ожидание {OneCDomainWorker.DelaySeconds} с");
             await using var owner = await sql.Open(settings, token: token);
             if (!await DatabaseCopy.TryRefreshLock(owner, target, "Exclusive", token))
                 throw new InputException("База используется другим заданием DevRefresh.");
@@ -144,6 +220,13 @@ public sealed partial class WorkflowService
                 """, token);
             if (available != 1 || !DomainChange.Targets([new(target,"ONLINE")],settings,store,configuration).Contains(target))
                 throw new InputException("База недоступна для изменения. Проверьте состояние и режим доступа SQL.");
+            if (job.Kind == DomainChange.UserCheck)
+                return await CheckUsers(job,settings,target,Stage,Log,token);
+            var domain = job.Request.TargetDomain ?? "";
+            RestorePipelineRules.ValidateDomain(domain);
+            var client = OneCConfiguration.Require(settings);
+            var version = FileVersionInfo.GetVersionInfo(Path.Combine(client.PlatformDirectory, "1cv8.exe")).FileVersion;
+            Log($"1cv8.exe {version} | Таймаут {client.TimeoutSeconds} с | Ожидание {OneCDomainWorker.DelaySeconds} с");
             var operations = await pipelineExecutor.ChangeDomain(settings, target, domain, job.Id, Stage, Log, token);
             return new(operations.Single(), CompletionStage: "Замена домена завершена");
         }

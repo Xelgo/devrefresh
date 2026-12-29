@@ -22,12 +22,7 @@ public sealed class OneCDomainService(SettingsService settingsService,IDataProte
             accessCode,sql.PreviousDevPools?.Append(sql.Ras?.Pool??"dev").ToArray()??[sql.Ras?.Pool??"dev"]);
         Validate(request);
         foreach (var domain in domains) RestorePipelineRules.ValidateDomain(domain);
-        Directory.CreateDirectory(folder);
-        var journal=Path.Combine(folder,id+".protected");
-        if(File.Exists(journal))throw new InputException("Для задания 1С уже существует незавершённое восстановление пользователей.");
-        var input=JsonSerializer.Serialize(request);
-        await File.WriteAllTextAsync(journal + ".tmp", Protector.Protect(input), token);
-        File.Move(journal + ".tmp", journal);
+        await SaveJournal(request,token);
         try
         {
             progress("Операции после восстановления · Запуск расширения 1С");
@@ -43,6 +38,45 @@ public sealed class OneCDomainService(SettingsService settingsService,IDataProte
             catch { log?.Invoke("Аварийное восстановление не завершено. Проверьте журнал службы."); throw; }
             log?.Invoke("Аварийная обработка завершена. При наличии снимка исходный список возвращён.");
             throw;
+        }
+    }
+
+    private async Task SaveJournal(OneCWorkerRequest request,CancellationToken token)
+    {
+        Directory.CreateDirectory(folder);
+        var journal=Path.Combine(folder,request.JobId+".protected");
+        if(File.Exists(journal))throw new InputException("Для задания 1С уже существует незавершённое восстановление пользователей.");
+        var input=JsonSerializer.Serialize(request);
+        await File.WriteAllTextAsync(journal + ".tmp", Protector.Protect(input), token);
+        File.Move(journal + ".tmp", journal);
+    }
+
+    internal async Task<int> PauseUsers(SqlSettings sql,string target,string id,Func<int,Task> wait,CancellationToken token)
+    {
+        var request=new OneCWorkerRequest(id,target,settingsService.ConnectionString(sql),
+            sql.OneC ?? throw new InputException("Настройте кластер 1С."),[],Path.Combine(folder,id+".log"),
+            DevPools:sql.PreviousDevPools?.Append(sql.Ras?.Pool??"dev").ToArray()??[sql.Ras?.Pool??"dev"]);
+        Validate(request);
+        var builder=new SqlConnectionStringBuilder(request.ConnectionString){InitialCatalog=target,Pooling=false};
+        await using var db=new SqlConnection(builder.ConnectionString);
+        await db.OpenAsync(token);
+        if(await RestoreSql.Scalar<int>(db,
+            "SELECT COUNT(*) FROM sys.tables WHERE name LIKE N'DevRefreshAuth[_]%'",token)!=0)
+            throw new InputException("Найдена незавершённая копия пользователей. Повторная очистка запрещена.");
+        await SaveJournal(request,token);
+        try
+        {
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            var count=await OneCUserSnapshot.SaveAndClear(db,id,timeout.Token,requireUsers:true);
+            await db.CloseAsync();
+            await wait(count);
+            return count;
+        }
+        finally
+        {
+            // Recovery has its own timeout, including on host shutdown and on the next startup.
+            await Recover(request);
         }
     }
 
