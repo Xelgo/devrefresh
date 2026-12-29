@@ -125,7 +125,7 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
                         token.ThrowIfCancellationRequested();
                         var lane = job.Kind=="shrink-build" ? "shrink-build:"+job.SourceKey : job.SourceKey;
                         if (running.ContainsKey(lane) || !store.TryStartJob(job.Id,DateTimeOffset.UtcNow)) continue;
-                        var timing = new WorkflowRunTiming(job.Request.SourceDatabase is not null);
+                        var timing = new WorkflowRunTiming(job.Request.SourceDatabase is not null,job.Kind==DomainChange.Kind);
                         var task = Task.Run(()=>ExecuteJob(job,timing,token));
                         running.Add(lane,task);
                         _ = task.ContinueWith(_=>SignalQueue(),CancellationToken.None,TaskContinuationOptions.ExecuteSynchronously,TaskScheduler.Default);
@@ -178,7 +178,8 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
         }
         catch(OperationCanceledException)when(token.IsCancellationRequested)
         {
-            store.UpdateJob(id,"Interrupted","Остановлено с приложением",error:"Операция прервана. Автоматическое восстановление предыдущей базы не выполняется.",
+            store.UpdateJob(id,"Interrupted","Остановлено с приложением",error:job.Kind==DomainChange.Kind
+                ? "Замена домена прервана при остановке службы." : "Операция прервана. Автоматическое восстановление предыдущей базы не выполняется.",
                 executionReport:timing.Finish());
         }
         catch(Exception ex)
@@ -339,6 +340,7 @@ public sealed partial class WorkflowService(Store store,RestoreSql sql,Structure
             LiveProgress(text);
         }
         var settings=job.Request.Settings;
+        if(job.Kind==DomainChange.Kind)return await RunDomainChange(job,timing,Progress,token);
         if(job.Request.Selection is {} selection)McpPlans.ValidateSelection(store,configuration,job.Target!,selection);
         if(job.Request.UseDt)return await RunDt(job,timing,Progress,token);
         if (job.Kind=="shrink-build")

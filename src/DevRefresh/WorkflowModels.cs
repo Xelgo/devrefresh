@@ -18,14 +18,14 @@ public sealed record ReductionEstimateInput(string Database,string ProfileRevisi
 public sealed record WorkflowRequest(SqlSettings Settings,string BackupName,ReductionProfile? Profile,
     ReductionRule[] Rules,bool Shrink,bool ConfirmDisconnect,string? SourceDatabase=null,
     bool UsePreparedShrink=false,string? BuildSlot=null,bool ResolveLatestBackup=false,bool UseDt=false,RestorePipeline? Pipeline=null,
-    RestoreSelection? Selection=null, DevCreationPlan? Creation=null);
+    RestoreSelection? Selection=null, DevCreationPlan? Creation=null, string? TargetDomain=null);
 public sealed record WorkflowJob(string Id,string Kind,string Actor,string? Target,string SourceKey,
     string Status,string Stage,string CreatedAt,string UpdatedAt,WorkflowRequest Request,
     string? Result,string? Error,string? ResourceName,string? PinnedBackup,DateTimeOffset? ScheduledAt=null,DateTimeOffset? StartedAt=null,
     DateTimeOffset? ReadyAt=null,string? BackgroundStatus=null,string? BackgroundError=null)
 {
     public object Public(WorkflowExecutionReport? report=null)=>new {Id,Kind,Actor,Target,SourceKey,Status,Stage,CreatedAt,UpdatedAt,ScheduledAt,StartedAt,Error,
-        Request.SourceDatabase,Request.UseDt,ReadyAt,BackgroundStatus,BackgroundError,
+        Request.SourceDatabase,Request.UseDt,Request.TargetDomain,ReadyAt,BackgroundStatus,BackgroundError,
         FinishedAt=report?.FinishedAt,ExecutionReport=report,
         Result=Result is null?null:WebResult(JsonNode.Parse(Result))};
     private static JsonNode? WebResult(JsonNode? node)
@@ -44,7 +44,8 @@ public sealed record WorkflowJob(string Id,string Kind,string Actor,string? Targ
     }
 }
 public sealed record WorkflowExecutionReport(DateTimeOffset FinishedAt,long DurationMs,WorkflowStageTiming[] Stages,
-    WorkflowFileSize[] FileSizes,WorkflowFileOptimization? FileOptimization,BinaryDataCleanupReport? BinaryDataCleanup=null);
+    WorkflowFileSize[] FileSizes,WorkflowFileOptimization? FileOptimization,BinaryDataCleanupReport? BinaryDataCleanup=null,
+    string[]? DomainLog=null);
 public sealed record BinaryDataCleanupReport(long CandidateKeys,long RetainedKeys,long DeletedKeys,long DeletedBlocks,long PayloadBytes);
 public sealed record WorkflowStageTiming(string Name,long DurationMs,WorkflowTableTiming[] Tables);
 public sealed record WorkflowTableTiming(string Operation,string Object,string Table,long DurationMs);

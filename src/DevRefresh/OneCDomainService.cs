@@ -14,11 +14,10 @@ public sealed class OneCDomainService(SettingsService settingsService,IDataProte
     private readonly string folder=Path.Combine(Path.GetFullPath(configuration["DataDirectory"]??"App_Data",environment.ContentRootPath),"oneC-auth");
     private IDataProtector Protector=>protection.CreateProtector("DevRefresh.OneC.AuthRecovery.v1");
 
-    public async Task<RestoreOperationResult[]> Apply(SqlSettings sql,RestorePipeline pipeline,string target,string id,Action<string> progress,CancellationToken token,
-        string? accessCode=null)
+    internal async Task<RestoreOperationResult[]> Apply(SqlSettings sql,string[] domains,string target,string id,Action<string> progress,CancellationToken token,
+        string? accessCode=null,Action<string>? log=null)
     {
         var settings=OneCConfiguration.Require(sql);
-        var domains=pipeline.Operations.Select(operation=>operation.TargetDomain).ToArray();
         var request=new OneCWorkerRequest(id,target,settingsService.ConnectionString(sql),settings,domains,Path.Combine(folder,id+".log"),
             accessCode,sql.PreviousDevPools?.Append(sql.Ras?.Pool??"dev").ToArray()??[sql.Ras?.Pool??"dev"]);
         Validate(request);
@@ -32,13 +31,17 @@ public sealed class OneCDomainService(SettingsService settingsService,IDataProte
         try
         {
             progress("Операции после восстановления · Запуск расширения 1С");
-            var written = await OneCDomainWorker.Execute(request, progress, token);
+            var written = await OneCDomainWorker.Execute(request, progress, token,log);
             DeleteJournal(request);
+            log?.Invoke("Временные копии пользователей и журнал восстановления удалены.");
             return domains.Select((domain,index)=>new RestoreOperationResult(RestorePipelineRules.WindowsDomain,written[index],0,domain)).ToArray();
         }
         catch
         {
-            await Recover(request);
+            log?.Invoke("Проверка и восстановление исходного списка пользователей после сбоя.");
+            try { await Recover(request); }
+            catch { log?.Invoke("Аварийное восстановление не завершено. Проверьте журнал службы."); throw; }
+            log?.Invoke("Аварийная обработка завершена. При наличии снимка исходный список возвращён.");
             throw;
         }
     }

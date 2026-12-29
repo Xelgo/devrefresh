@@ -30,9 +30,13 @@ internal sealed class WorkflowRunTiming
     public WorkflowFileOptimization? FileOptimization { get; set; }
     public BinaryDataCleanupReport? BinaryDataCleanup { get; set; }
 
-    public WorkflowRunTiming(bool copy=false)
+    private List<string>? domainLog;
+    public void LogDomain(string message) =>
+        (domainLog ??= []).Add($"{DateTimeOffset.UtcNow:O}  {message}");
+
+    public WorkflowRunTiming(bool copy=false, bool domainChange=false)
     {
-        current = new(copy?"Проверка базы назначения и соединений":"Открытие резервного файла",started);
+        current = new(domainChange ? DomainChange.Check : copy?"Проверка базы назначения и соединений":"Открытие резервного файла",started);
     }
 
     public WorkflowRunTiming(WorkflowExecutionReport previous,string stage)
@@ -64,7 +68,7 @@ internal sealed class WorkflowRunTiming
         var now = Stopwatch.GetTimestamp();
         RecordStage(now);
         return report = new(DateTimeOffset.UtcNow,elapsedBeforeStart+Milliseconds(Stopwatch.GetElapsedTime(started,now)),
-            [..stages],[..FileSizes],FileOptimization,BinaryDataCleanup);
+            [..stages],[..FileSizes],FileOptimization,BinaryDataCleanup,domainLog?.ToArray());
     }
 
     private void RecordStage(long end)

@@ -48,7 +48,8 @@ internal static class OneCDomainWorker
         return start;
     }
 
-    public static async Task<int[]> Execute(OneCWorkerRequest request, Action<string> progress, CancellationToken token)
+    public static async Task<int[]> Execute(OneCWorkerRequest request, Action<string> progress, CancellationToken token,
+        Action<string>? log = null)
     {
         var connection = new SqlConnectionStringBuilder(request.ConnectionString) { InitialCatalog = request.Database, Pooling = false };
         await using var db = new SqlConnection(connection.ConnectionString);
@@ -62,10 +63,13 @@ internal static class OneCDomainWorker
         var started = false;
         try
         {
+            log?.Invoke("Сохранение списка пользователей 1С.");
             var count = await OneCUserSnapshot.SaveAndClear(db, request.JobId, deadline.Token);
+            log?.Invoke($"Сохранено пользователей: {count}. Список временно очищен.");
             try { started = client.Start(); }
             catch (Win32Exception e) { throw new InputException("Не удалось запустить 1cv8.exe. " + e.Message); }
             if (!started) throw new InputException("Не удалось запустить 1cv8.exe.");
+            log?.Invoke($"Клиент запущен, PID {client.Id}. Ожидание {Ready}.");
             var pid = Path.ChangeExtension(path, "pid");
             var identity = new OneCWorkerProcess(client.Id, client.StartTime.ToUniversalTime());
             File.WriteAllText(pid + ".tmp", JsonSerializer.Serialize(identity));
@@ -75,20 +79,28 @@ internal static class OneCDomainWorker
             {
                 var messages = ReadLog(request);
                 ThrowIfError(messages);
-                if (client.HasExited) throw Failure(request, "Клиент 1С завершился до возврата пользователей.");
+                if (client.HasExited)
+                {
+                    log?.Invoke($"Клиент завершился, код {client.ExitCode}. READY в журнале: {messages.Contains(Ready)}.");
+                    throw Failure(request, "Клиент 1С завершился до возврата пользователей.");
+                }
                 if (messages.Contains(Ready)) break;
                 await Task.Delay(150, deadline.Token);
             }
 
+            log?.Invoke(Ready);
             stage = "возврат пользователей";
             progress("Операции после восстановления · Возврат пользователей 1С");
             await OneCUserSnapshot.Restore(db, request.JobId, deadline.Token);
+            log?.Invoke("Возврат пользователей завершён.");
             stage = "подмена домена и закрытие клиента";
             progress("Операции после восстановления · Подмена домена через 1С");
             await client.WaitForExitAsync(deadline.Token);
+            log?.Invoke($"Клиент завершился, код {client.ExitCode}.");
             if (client.ExitCode != 0)
                 throw Failure(request, $"Клиент 1С завершился с кодом {client.ExitCode}.");
             var written = ParseResult(ReadLog(request), request.Domains.Length, count);
+            log?.Invoke($"{Success}{count}|{string.Join('|', written)}");
             await OneCUserSnapshot.Remove(db, request.JobId, deadline.Token);
             return written;
         }
@@ -103,6 +115,7 @@ internal static class OneCDomainWorker
         {
             if (started && !client.HasExited)
             {
+                log?.Invoke("Принудительная остановка запущенного клиента 1С.");
                 client.Kill(entireProcessTree: true);
                 if (!client.WaitForExit(10000)) throw new InputException("Не удалось завершить клиент 1С.");
             }

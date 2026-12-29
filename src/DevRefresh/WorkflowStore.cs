@@ -177,12 +177,15 @@ public sealed partial class Store
         }
         var auditDetail = $"Задание {id}, тип {source}, база {target??"служебная копия"}.";
         if(request.SourceDatabase is not null) auditDetail+=$" Источник {request.SourceDatabase}.";
+        if(request.TargetDomain is not null) auditDetail+=$" Домен {request.TargetDomain}.";
         if (scheduledUtc is not null) auditDetail += $" Запуск {scheduledUtc} (UTC).";
         WriteAudit(db,tx,actor,kind+(scheduledUtc is null?".queued":".scheduled"),auditDetail);
         tx.Commit();
         return GetJob(id)!;
     }
     public WorkflowJob? GetJob(string id)=>GetJobsInternal("WHERE id=$id",id).SingleOrDefault();
+    internal WorkflowJob[] GetDomainChanges()=>GetJobsInternal(
+        "WHERE kind='domain-change' ORDER BY (status IN ('Running','Queued')) DESC, created_at DESC LIMIT 30",null);
     public WorkflowJob[] GetJobs()=>GetJobsInternal("ORDER BY (status='Scheduled') DESC, CASE WHEN status='Scheduled' THEN scheduled_at END, created_at DESC LIMIT 100",null);
     public WorkflowJob[] GetDashboardJobs(DateTimeOffset now)=>GetJobsInternal(
         "WHERE status IN('Scheduled','Queued','Running') OR (status IN('Succeeded','Failed','Interrupted') AND julianday(updated_at)>julianday($since)) ORDER BY created_at DESC",
@@ -281,6 +284,7 @@ public sealed partial class Store
             UPDATE workflow_jobs
             SET status=CASE WHEN scheduled_at>$now THEN 'Scheduled' ELSE 'Running' END,
                 stage=CASE WHEN scheduled_at>$now THEN 'Ожидает времени запуска'
+                    WHEN kind='domain-change' THEN 'Проверка базы и подключений'
                     WHEN json_extract(request,'$.SourceDatabase') IS NOT NULL THEN 'Проверка базы назначения и соединений'
                     ELSE 'Открытие резервного файла' END,
                 updated_at=$now,

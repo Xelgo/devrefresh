@@ -17,7 +17,10 @@ public sealed class RestorePipelineExecutor(OneCDomainService oneC)
     {
         Validate(settings,pipeline);
         return pipeline is null || pipeline.Operations.Length==0 ? Task.FromResult(Array.Empty<RestoreOperationResult>())
-            : oneC.Apply(settings,pipeline,target,id,progress,token,accessCode);
+            : oneC.Apply(settings,pipeline.Operations.Select(x=>x.TargetDomain).ToArray(),target,id,progress,token,accessCode);
     }
+    internal Task<RestoreOperationResult[]> ChangeDomain(SqlSettings settings,string target,string domain,string id,
+        Action<string> progress,Action<string> log,CancellationToken token) =>
+        oneC.Apply(settings,[domain],target,id,progress,token,log:log);
     public Task RecoverPending()=>oneC.RecoverPending();
 }

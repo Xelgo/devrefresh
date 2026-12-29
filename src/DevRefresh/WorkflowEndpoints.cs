@@ -4,6 +4,7 @@ public static class WorkflowEndpoints
 {
     public static void MapWorkflow(this WebApplication app)
     {
+        DomainChange.Map(app);
         var devAnalyses = app.MapGroup("/api/admin/reduction/dev-analyses");
         devAnalyses.MapGet("/overview", (DevDatabaseAnalysis analyses, CancellationToken token) => analyses.Overview(token));
         devAnalyses.MapGet("", (DevDatabaseAnalysis analyses, CancellationToken token) => analyses.Catalog(token));
