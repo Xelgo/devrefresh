@@ -92,10 +92,14 @@ public sealed class DevRas(SettingsService settingsService,IDataProtectionProvid
     public async Task Register(SqlSettings sql,DevRasSettings ras,string name,string database,string marker,CancellationToken token)
     {
         var connection=new SqlConnectionStringBuilder(settingsService.ConnectionString(sql));
-        await Info(sql,ras,["create",$"--name={name}","--dbms=MSSQLServer",$"--db-server={sql.Server}",
-            $"--db-name={database}",$"--db-user={connection.UserID}",$"--db-pwd={connection.Password}",
-            "--locale=ru_RU",$"--descr={marker}","--scheduled-jobs-deny=on"],token,connection.Password);
+        await Info(sql,ras,RegistrationArguments(sql.Server,name,database,marker,connection),token,connection.Password);
     }
+
+    internal static string[] RegistrationArguments(string server,string name,string database,string marker,
+        SqlConnectionStringBuilder connection) =>
+        ["create",$"--name={name}","--dbms=MSSQLServer",$"--db-server={server}",
+            $"--db-name={database}",$"--db-user={connection.UserID}",$"--db-pwd={connection.Password}",
+            "--locale=ru_RU",$"--descr={marker}","--scheduled-jobs-deny=on","--license-distribution=allow"];
 
     public async Task LockSessions(SqlSettings sql,DevRasSettings ras,Guid id,string code,CancellationToken token) =>
         _ = await Info(sql,ras,["update",$"--infobase={id}","--sessions-deny=on",$"--permission-code={code}",
