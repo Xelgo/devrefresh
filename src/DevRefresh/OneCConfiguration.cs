@@ -29,8 +29,8 @@ public static class OneCConfiguration
     {
         var value=settings.OneC??throw new InputException("Для подмены домена настройте кластер и папку платформы 1С.");
         Validate(value);
-        if(!OperatingSystem.IsWindows() || !File.Exists(Path.Combine(value.PlatformDirectory,"comcntr.dll")))
-            throw new InputException("Для операции 1С требуется установленная Windows-платформа с comcntr.dll.");
+        if(!OperatingSystem.IsWindows() || !File.Exists(Path.Combine(value.PlatformDirectory,"1cv8.exe")))
+            throw new InputException("Для операции 1С требуется установленная Windows-платформа с 1cv8.exe.");
         return value;
     }
 }

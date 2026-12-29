@@ -8,7 +8,7 @@ namespace DevRefresh;
 internal sealed record OneCWorkerProcess(int Id,DateTime StartedAtUtc);
 public sealed class OneCRecoveryException(string message):Exception(message);
 
-public sealed class OneCDomainService(SettingsService settingsService,IDataProtectionProvider protection,IbcmdProcessRunner runner,
+public sealed class OneCDomainService(SettingsService settingsService,IDataProtectionProvider protection,
     IWebHostEnvironment environment,IConfiguration configuration,ILogger<OneCDomainService> logger)
 {
     private readonly string folder=Path.Combine(Path.GetFullPath(configuration["DataDirectory"]??"App_Data",environment.ContentRootPath),"oneC-auth");
@@ -19,26 +19,22 @@ public sealed class OneCDomainService(SettingsService settingsService,IDataProte
     {
         var settings=OneCConfiguration.Require(sql);
         var domains=pipeline.Operations.Select(operation=>operation.TargetDomain).ToArray();
-        var request=new OneCWorkerRequest(id,target,settingsService.ConnectionString(sql),settings,domains,Path.Combine(folder,id+".epf"),
+        var request=new OneCWorkerRequest(id,target,settingsService.ConnectionString(sql),settings,domains,Path.Combine(folder,id+".log"),
             accessCode,sql.PreviousDevPools?.Append(sql.Ras?.Pool??"dev").ToArray()??[sql.Ras?.Pool??"dev"]);
         Validate(request);
+        foreach (var domain in domains) RestorePipelineRules.ValidateDomain(domain);
         Directory.CreateDirectory(folder);
         var journal=Path.Combine(folder,id+".protected");
         if(File.Exists(journal))throw new InputException("Для задания 1С уже существует незавершённое восстановление пользователей.");
         var input=JsonSerializer.Serialize(request);
-        await File.WriteAllTextAsync(journal,Protector.Protect(input),token);
+        await File.WriteAllTextAsync(journal + ".tmp", Protector.Protect(input), token);
+        File.Move(journal + ".tmp", journal);
         try
         {
-            await using(var source=typeof(OneCDomainService).Assembly.GetManifestResourceStream("DevRefresh.OneC.DevRefreshDomain.epf")
-                ??throw new InputException("В поставке отсутствует обработка подмены домена."))
-            await using(var destination=File.Create(request.ProcessorPath))await source.CopyToAsync(destination,token);
-            progress("Операции после восстановления · Подмена домена через 1С");
-            var password=new SqlConnectionStringBuilder(request.ConnectionString).Password;
-            var result=await runner.Run(WorkerStart(id),input,TimeSpan.FromSeconds(settings.TimeoutSeconds),[password,accessCode??""],token,"Операция 1С");
-            if(result.ExitCode!=0)throw new InputException("Не удалось выполнить обработку 1С. "+result.Output);
-            var written=JsonSerializer.Deserialize<OneCWorkerResult>(result.Output)??throw new InputException("Не получен результат обработки 1С.");
+            progress("Операции после восстановления · Запуск расширения 1С");
+            var written = await OneCDomainWorker.Execute(request, progress, token);
             DeleteJournal(request);
-            return domains.Select((domain,index)=>new RestoreOperationResult(RestorePipelineRules.WindowsDomain,written.Written[index],0,domain)).ToArray();
+            return domains.Select((domain,index)=>new RestoreOperationResult(RestorePipelineRules.WindowsDomain,written[index],0,domain)).ToArray();
         }
         catch
         {
@@ -97,36 +93,34 @@ public sealed class OneCDomainService(SettingsService settingsService,IDataProte
     private void Validate(OneCWorkerRequest request)
     {
         if(!Guid.TryParseExact(request.JobId,"N",out _) || !request.HasValidDatabase()
-            || Path.GetFullPath(request.ProcessorPath)!=Path.Combine(folder,request.JobId+".epf"))
+            || (Path.GetFullPath(request.LogPath)!=Path.Combine(folder,request.JobId+".log")
+                && Path.GetFullPath(request.LogPath)!=Path.Combine(folder,request.JobId+".epf")))
             throw new InputException("Некорректный журнал операции 1С.");
     }
     private void DeleteJournal(OneCWorkerRequest request)
     {
-        foreach(var extension in new[]{"protected","epf","pid"})
+        foreach(var extension in new[]{"log","epf","pid","pid.tmp","protected"})
             try{File.Delete(Path.Combine(folder,request.JobId+"."+extension));}
             catch(Exception error)when(error is IOException or UnauthorizedAccessException)
             {logger.LogWarning("Не удалось удалить временный файл операции 1С {JobId}.{Extension}",request.JobId,extension);}
     }
-    private static ProcessStartInfo WorkerStart(string id)
-    {
-        var executable=Environment.ProcessPath??throw new InputException("Не найден исполняемый файл DevRefresh.");
-        var start=new ProcessStartInfo(executable);
-        if(Path.GetFileNameWithoutExtension(executable).Equals("dotnet",StringComparison.OrdinalIgnoreCase))start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory,"DevRefresh.dll"));
-        foreach(var value in new[]{"--Maintenance","oneC-domain","--OneCJobId",id})start.ArgumentList.Add(value);
-        return start;
-    }
     private void StopWorker(OneCWorkerRequest request)
     {
-        var path=Path.ChangeExtension(request.ProcessorPath,"pid");
+        var path=Path.ChangeExtension(request.LogPath,"pid");
         if(!File.Exists(path))return;
         var saved=JsonSerializer.Deserialize<OneCWorkerProcess>(File.ReadAllText(path));
         if(saved is null || saved.Id==Environment.ProcessId)return;
         try
         {
             using var process=Process.GetProcessById(saved.Id);
-            if(process.StartTime.ToUniversalTime()!=saved.StartedAtUtc
-                || !string.Equals(process.MainModule?.FileName,Environment.ProcessPath,StringComparison.OrdinalIgnoreCase))return;
-            process.Kill(entireProcessTree:true);process.WaitForExit(10000);
+            if (process.StartTime.ToUniversalTime() != saved.StartedAtUtc) return;
+            var executable = process.MainModule?.FileName;
+            // An interrupted job from an earlier version may still have a DevRefresh worker.
+            if (!string.Equals(executable, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(executable, Path.Combine(request.Settings.PlatformDirectory, "1cv8.exe"), StringComparison.OrdinalIgnoreCase))
+                throw new InputException("Не удалось подтвердить путь процесса операции 1С.");
+            process.Kill(entireProcessTree: true);
+            if (!process.WaitForExit(10000)) throw new InputException("Не удалось остановить клиент 1С.");
         }
         catch(ArgumentException){}
         catch(InvalidOperationException){}

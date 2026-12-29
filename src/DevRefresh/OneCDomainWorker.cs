@@ -1,72 +1,154 @@
+using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.Versioning;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
 
 namespace DevRefresh;
 
-internal sealed record OneCWorkerRequest(string JobId,string Database,string ConnectionString,OneCSettings Settings,string[] Domains,string ProcessorPath,
-    string? AccessCode=null,string[]? DevPools=null)
+internal sealed record OneCWorkerRequest(
+    string JobId, string Database, string ConnectionString, OneCSettings Settings, string[] Domains,
+    // Preserve compatibility with the protected journal from the previous worker.
+    [property: System.Text.Json.Serialization.JsonPropertyName("ProcessorPath")] string LogPath,
+    string? AccessCode = null, string[]? DevPools = null)
 {
     public bool HasValidDatabase() => Rules.ParseDatabaseWithPools(Database,DevPools) is not null ||
         Database==DevCreation.StageName(JobId) && Guid.TryParseExact(AccessCode,"N",out _);
 }
-internal sealed record OneCWorkerResult(int[] Written);
 
 internal static class OneCDomainWorker
 {
-    public static int Run(string json)
+    internal const int DelaySeconds = 15;
+    private const string Ready = "DevRefresh:READY";
+    private const string Success = "DevRefresh:OK=";
+    private const string Error = "DevRefresh:ERROR=";
+
+    internal static ProcessStartInfo ClientStart(OneCWorkerRequest request)
     {
-        if(!OperatingSystem.IsWindows())throw new InputException("Операция 1С доступна только в Windows.");
-        var request=JsonSerializer.Deserialize<OneCWorkerRequest>(json)??throw new InputException("Нет параметров операции 1С.");
-        if(!Guid.TryParseExact(request.JobId,"N",out _) || !request.HasValidDatabase())
-            throw new InputException("Некорректная база или задание операций 1С.");
-        OneCConfiguration.Validate(request.Settings);
-        foreach(var domain in request.Domains)RestorePipelineRules.ValidateDomain(domain);
-        using(var process=Process.GetCurrentProcess())
-            File.WriteAllText(Path.ChangeExtension(request.ProcessorPath,"pid"),JsonSerializer.Serialize(new OneCWorkerProcess(process.Id,process.StartTime.ToUniversalTime())));
-        Exception? failure=null;OneCWorkerResult? result=null;
-        var thread=new Thread(()=>
+        var start = new ProcessStartInfo(Path.Combine(request.Settings.PlatformDirectory, "1cv8.exe"))
         {
-            try{if(OperatingSystem.IsWindows())result=Execute(request);}catch(Exception error){failure=error;}
-        });
-        thread.SetApartmentState(ApartmentState.STA);thread.Start();thread.Join();
-        if(failure is not null)throw new InputException(failure.Message);
-        Console.WriteLine(JsonSerializer.Serialize(result));
-        return 0;
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            WorkingDirectory = request.Settings.PlatformDirectory
+        };
+        string[] arguments = [
+            "ENTERPRISE", "/S", request.Settings.ClusterAddress + "\\" + request.Database,
+            "/RunModeManagedApplication", "/WA-", "/DisableStartupDialogs", "/DisableStartupMessages",
+            "/C", "DevRefresh.ChangeDomain=" + string.Join('|', request.Domains),
+            "/Out", request.LogPath
+        ];
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        if (request.AccessCode is not null)
+        {
+            start.ArgumentList.Add("/UC");
+            start.ArgumentList.Add(request.AccessCode);
+        }
+        return start;
     }
 
-    [SupportedOSPlatform("windows")]
-    private static OneCWorkerResult Execute(OneCWorkerRequest request)
+    public static async Task<int[]> Execute(OneCWorkerRequest request, Action<string> progress, CancellationToken token)
     {
-        var builder=new SqlConnectionStringBuilder(request.ConnectionString){InitialCatalog=request.Database,Pooling=false};
-        using var db=new SqlConnection(builder.ConnectionString);db.Open();
-        var completed=false;
+        var connection = new SqlConnectionStringBuilder(request.ConnectionString) { InitialCatalog = request.Database, Pooling = false };
+        await using var db = new SqlConnection(connection.ConnectionString);
+        await db.OpenAsync(token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(request.Settings.TimeoutSeconds + DelaySeconds));
+        using var client = new Process { StartInfo = ClientStart(request) };
+        var path = request.LogPath;
+        if (File.Exists(path)) throw new InputException("Уже существует файл результата запуска 1С.");
+        var stage = "ожидание DevRefresh:READY";
+        var started = false;
         try
         {
-            var root=(OneCCom.Dispatch)OneCCom.Create(request.Settings.PlatformDirectory);
-            root.Set("PoolCapacity",0);
-            OneCUserSnapshot.SaveAndClear(db,request.JobId,CancellationToken.None).GetAwaiter().GetResult();
-            var access=request.AccessCode is null?"":$"UC={request.AccessCode};";
-            var context=(OneCCom.Dispatch)root.Call("Connect",$"Srvr=\"{request.Settings.ClusterAddress}\";Ref=\"{request.Database}\";Usr=\"\";Pwd=\"\";WA=0;{access}");
-            // Keep this very connection alive while returning the original user storage.
-            OneCUserSnapshot.Restore(db,request.JobId,CancellationToken.None).GetAwaiter().GetResult();
-            var trust=(OneCCom.Dispatch)context.Call("NewObject","ОписаниеЗащитыОтОпасныхДействий");
-            trust.Set("ПредупреждатьОбОпасныхДействиях",false);
-            var processors=(OneCCom.Dispatch)context.Get("ExternalDataProcessors");
-            var processor=(OneCCom.Dispatch)processors.Call("Create",request.ProcessorPath,false,trust);
-            var written=request.Domains.Select(domain=>Convert.ToInt32(processor.Call("RewriteOsDomain",domain))).ToArray();
-            completed=true;
-            return new(written);
+            var count = await OneCUserSnapshot.SaveAndClear(db, request.JobId, deadline.Token);
+            try { started = client.Start(); }
+            catch (Win32Exception e) { throw new InputException("Не удалось запустить 1cv8.exe. " + e.Message); }
+            if (!started) throw new InputException("Не удалось запустить 1cv8.exe.");
+            var pid = Path.ChangeExtension(path, "pid");
+            var identity = new OneCWorkerProcess(client.Id, client.StartTime.ToUniversalTime());
+            File.WriteAllText(pid + ".tmp", JsonSerializer.Serialize(identity));
+            File.Move(pid + ".tmp", pid);
+
+            while (true)
+            {
+                var messages = ReadLog(request);
+                ThrowIfError(messages);
+                if (client.HasExited) throw Failure(request, "Клиент 1С завершился до возврата пользователей.");
+                if (messages.Contains(Ready)) break;
+                await Task.Delay(150, deadline.Token);
+            }
+
+            stage = "возврат пользователей";
+            progress("Операции после восстановления · Возврат пользователей 1С");
+            await OneCUserSnapshot.Restore(db, request.JobId, deadline.Token);
+            stage = "подмена домена и закрытие клиента";
+            progress("Операции после восстановления · Подмена домена через 1С");
+            await client.WaitForExitAsync(deadline.Token);
+            if (client.ExitCode != 0)
+                throw Failure(request, $"Клиент 1С завершился с кодом {client.ExitCode}.");
+            var written = ParseResult(ReadLog(request), request.Domains.Length, count);
+            await OneCUserSnapshot.Remove(db, request.JobId, deadline.Token);
+            return written;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            var hint = stage == "ожидание DevRefresh:READY"
+                ? " Проверьте наличие расширения DevRefreshDomain в восстановленной ИБ, лицензию и стартовые диалоги."
+                : "";
+            throw Failure(request, $"Превышен таймаут 1С, этап «{stage}»." + hint);
         }
         finally
         {
-            try{OneCCom.ReleaseAll();}
-            finally
+            if (started && !client.HasExited)
             {
-                if(!completed)OneCUserSnapshot.Restore(db,request.JobId,CancellationToken.None).GetAwaiter().GetResult();
-                OneCUserSnapshot.Remove(db,request.JobId,CancellationToken.None).GetAwaiter().GetResult();
+                client.Kill(entireProcessTree: true);
+                if (!client.WaitForExit(10000)) throw new InputException("Не удалось завершить клиент 1С.");
             }
         }
+    }
+
+    internal static int[] ParseResult(string[] messages, int domainCount, int userCount)
+    {
+        ThrowIfError(messages);
+        var results = messages.Where(line => line.StartsWith(Success, StringComparison.Ordinal)).ToArray();
+        if (results.Length != 1 || messages.Count(line => line == Ready) != 1 ||
+            Array.IndexOf(messages, Ready) > Array.IndexOf(messages, results[0]))
+            throw new InputException("Расширение DevRefreshDomain не подтвердило подмену домена.");
+        var entries = results[0][Success.Length..].Split('|');
+        if (entries.Length != domainCount + 1 || entries[0] != userCount.ToString(CultureInfo.InvariantCulture))
+            throw new InputException("Число пользователей в 1С после возврата отличается от сохранённого или результат неполный.");
+        var counts = new int[domainCount];
+        for (int i = 0; i < entries.Length - 1; i++)
+        {
+            if (!int.TryParse(entries[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out counts[i]) || counts[i] > userCount)
+                throw new InputException("Расширение 1С вернуло некорректное число пользователей.");
+        }
+        return counts;
+    }
+
+    private static void ThrowIfError(string[] messages)
+    {
+        var error = messages.FirstOrDefault(line => line.StartsWith(Error, StringComparison.Ordinal));
+        if (error is not null) throw new InputException("Ошибка расширения 1С. " + error[Error.Length..]);
+    }
+
+    private static string[] ReadLog(OneCWorkerRequest request)
+    {
+        var path = request.LogPath;
+        if (!File.Exists(path)) return [];
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (file.Length > 1024 * 1024) throw new InputException("Журнал запуска 1С превысил 1 МиБ.");
+        using var reader = new StreamReader(file, Encoding.UTF8);
+        var text = reader.ReadToEnd();
+        if (request.AccessCode is { Length: > 0 } code) text = text.Replace(code, "[скрыто]");
+        return text.Split(['\r','\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
+    private static InputException Failure(OneCWorkerRequest request, string message)
+    {
+        var details = string.Join(" ", ReadLog(request).Where(line => line != Ready));
+        return new InputException((message + " " + details[..Math.Min(1500, details.Length)]).Trim());
     }
 }

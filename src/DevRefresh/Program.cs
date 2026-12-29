@@ -34,13 +34,7 @@ if (builder.Configuration["Maintenance"] is { } maintenance)
     try
     {
         object result;
-        if(maintenance=="oneC-domain")
-        {
-            Console.InputEncoding=new System.Text.UTF8Encoding(false);
-            Environment.ExitCode=OneCDomainWorker.Run(Console.In.ReadToEnd());
-            return;
-        }
-        else if (maintenance == "migrate")
+        if (maintenance == "migrate")
         {
             using var maintenanceLock = RuntimeDataLock.Acquire(dataPath);
             result = DatabaseMigrator.Ensure(Path.Combine(dataPath, "devrefresh.sqlite"));
