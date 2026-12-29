@@ -34,7 +34,7 @@ function domainForm({databases, cluster}) {
         <input name="targetDomain" id="domain-target" required maxlength="253" value="CORP" spellcheck="false"></div>
       <button type="submit" class="button primary">Заменить домен</button>
     </div>
-    <p class="muted">Кластер 1С · ${esc(cluster)}. Закройте сеансы в выбранной базе. В ней должно быть активно расширение для замены домена.</p>
+    <p class="muted">Кластер 1С · ${esc(cluster)}. Открытые сеансы сохраняются. Во время замены не редактируйте пользователей 1С.</p>
     <div class="form-result" role="status"></div>
   </form>`;
 }

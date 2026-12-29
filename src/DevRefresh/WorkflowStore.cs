@@ -284,7 +284,7 @@ public sealed partial class Store
             UPDATE workflow_jobs
             SET status=CASE WHEN scheduled_at>$now THEN 'Scheduled' ELSE 'Running' END,
                 stage=CASE WHEN scheduled_at>$now THEN 'Ожидает времени запуска'
-                    WHEN kind='domain-change' THEN 'Проверка базы и подключений'
+                    WHEN kind='domain-change' THEN 'Проверка доступности базы'
                     WHEN json_extract(request,'$.SourceDatabase') IS NOT NULL THEN 'Проверка базы назначения и соединений'
                     ELSE 'Открытие резервного файла' END,
                 updated_at=$now,

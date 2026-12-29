@@ -10,7 +10,7 @@ internal sealed record DomainChangeInput(string? Database, string? TargetDomain,
 internal static class DomainChange
 {
     internal const string Kind = "domain-change";
-    internal const string Check = "Проверка базы и подключений";
+    internal const string Check = "Проверка доступности базы";
 
     internal static string[] Targets(IEnumerable<SqlDatabaseInfo> databases, SqlSettings settings, Store store,
         IConfiguration configuration)
@@ -78,7 +78,6 @@ internal static class DomainChange
             OperationCanceledException => "Выполнение прервано",
             OneCRecoveryException => "Ошибка восстановления пользователей",
             _ when text.Contains("10054") => "Разрыв TCP-соединения с SQL Server (10054)",
-            _ when text.StartsWith("Остались подключения") => "База занята. Изменения не начинались",
             _ when text.StartsWith("База используется другим заданием") => "База занята другим заданием",
             _ when text.StartsWith("Настройки SQL или 1С изменились") => "Настройки изменились после постановки в очередь",
             _ when text.StartsWith("База недоступна для изменения") => "Проверка доступности SQL-базы не пройдена",
@@ -145,10 +144,6 @@ public sealed partial class WorkflowService
                 """, token);
             if (available != 1 || !DomainChange.Targets([new(target,"ONLINE")],settings,store,configuration).Contains(target))
                 throw new InputException("База недоступна для изменения. Проверьте состояние и режим доступа SQL.");
-            var sessions = await sql.Sessions(settings, target, token);
-            Log($"Подключений к SQL-базе перед запуском: {sessions}");
-            if (sessions > 0)
-                throw new InputException($"Остались подключения к SQL-базе ({sessions}). Закройте сеансы и повторите запуск.");
             var operations = await pipelineExecutor.ChangeDomain(settings, target, domain, job.Id, Stage, Log, token);
             return new(operations.Single(), CompletionStage: "Замена домена завершена");
         }
